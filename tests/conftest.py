@@ -17,3 +17,10 @@ def paths(tmp_path):
 def gradient(request):
     # Exercise full range and unequal dimensions to expose scaling or transposition.
     return np.linspace(0, np.iinfo(request.param).max, 17 * 31, dtype=request.param).reshape(17, 31)
+
+
+@pytest.fixture(scope="session")
+def qt():
+    """Share one Qt application between font, rendering and desktop tests."""
+    from PySide6.QtWidgets import QApplication
+    return QApplication.instance() or QApplication(["test", "-platform", "offscreen"])

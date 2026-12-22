@@ -6,19 +6,13 @@ from hashlib import sha256
 import numpy as np
 import pytest
 import tifffile as tif
-from PySide6.QtGui import QGuiApplication, QImage
+from PySide6.QtGui import QImage
 
 from microfig_studio.calibration import Calibration, Candidate, Spacing
 from microfig_studio.image_io import ImageError, load_image
 from microfig_studio.rendering import (
     CORNERS, LABELED_WHITE, PUBLICATION_BLACK, Style, composite, export, render, save_overlay,
 )
-
-
-@pytest.fixture(scope="module")
-def qt():
-    """Font lookup needs a GUI application, even without visible windows."""
-    return QGuiApplication.instance() or QGuiApplication(["test", "-platform", "offscreen"])
 
 
 def calibration(image):

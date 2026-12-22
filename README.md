@@ -3,9 +3,10 @@
 An offline Python toolkit for preparing microscopy images. Step 1 provides
 TIFF inspection, read-only decoding and verified lossless copies. Step 2
 calculates horizontal scale bar geometry. Step 3 renders a shared
-annotation for a native-depth TIFF and transparent PNG. The GUI comes later.
+annotation for a native-depth TIFF and transparent PNG. Step 4 adds the
+desktop TIFF viewer. Annotation and export still use the Python API.
 
-## Run the tests
+## Set up and test
 
 Use Python 3.13. From a fresh checkout on Windows (PowerShell), run
 
@@ -26,6 +27,37 @@ python3.13 -m venv .venv
 The tests use the source tree and generate synthetic images in temporary
 directories. CI runs the suite on Windows x64 and macOS Apple Silicon.
 Use separate virtual environments for Windows and WSL.
+
+## Launch the desktop viewer
+
+After installation run `microfig-studio` in the activated environment, or
+`python -m microfig_studio.app`. Optionally append a TIFF path. On Windows
+use `.venv\Scripts\microfig-studio.exe` without activation. A source checkout
+with dependencies already installed can launch directly in WSL or Linux.
+
+```sh
+PYTHONPATH=src .venv/bin/python -m microfig_studio.app
+```
+
+Use a graphical desktop. WSLg uses Wayland when available. Drop one local
+TIFF or open it with Ctrl+O. Opening another image replaces the current
+view only after successful decoding. No edits are written to the source.
+
+| Control | Action |
+| --- | --- |
+| H, then drag | Pan. Middle-button drag works with either tool. |
+| Z, then click | Zoom in. Alt-click zooms out. |
+| Wheel | Zoom around the pointer |
+| Double-click or Ctrl+0 | Fit and follow window size |
+| Ctrl+1 | One source pixel per physical display pixel |
+| I | Toggle the right inspector |
+| Tab | Toggle focus mode and restore the previous inspector state |
+
+The 16-bit preview starts at 0–65535. Expand **Display range** to fit the
+observed range or enter limits. RGB uses the same limits across channels.
+The footer shows any adjusted range. Changes affect the 8-bit screen
+preview only and reset on open. The viewer uses full-image buffers, so
+loading large TIFFs can temporarily pause the interface.
 
 ## Inspect and copy one image
 

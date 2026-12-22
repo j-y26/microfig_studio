@@ -9,6 +9,9 @@ description = "Offline preparation of scientific microscopy images"
 requires-python = ">=3.13,<3.14"
 dependencies = ["numpy==2.4.2", "tifffile==2026.3.3", "PySide6-Essentials==6.11.0"]
 
+[project.gui-scripts]
+microfig-studio = "microfig_studio.app:main"
+
 [project.optional-dependencies]
 test = ["pytest==9.0.3"]
 
