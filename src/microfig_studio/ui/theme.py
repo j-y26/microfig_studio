@@ -21,14 +21,26 @@ QLabel#heading { font-size: 16px; font-weight: bold; }
 QLabel#muted { color: #a2aebb; }
 #footer QLabel, #footer QPushButton { font-size: 13px; }
 QLabel#warning { color: #f1be75; }
-QLabel#tab { color: #73e3cc; font-weight: bold; border-bottom: 2px solid #73e3cc; }
+QPushButton#tab { padding: 3px; }
+QPushButton#tab:checked { background: transparent; border-radius: 0; color: #73e3cc; font-weight: bold; border-bottom: 2px solid #73e3cc; }
 QFrame#rule { background: #30363e; }
 QPushButton { color: #e9eef3; border: 1px solid transparent; padding: 6px; border-radius: 6px; }
 QPushButton:hover { background: #29313b; }
 QPushButton:checked { background: #203d3e; color: #73e3cc; }
 QPushButton:focus { border-color: #73e3cc; }
 QPushButton:disabled { color: #798492; }
-QSpinBox { background: #101317; padding: 4px; border: 1px solid #30363e; }
+QPushButton#export:enabled { background: #73e3cc; color: #101c1b; font-weight: bold; padding-right: 22px; }
+QPushButton#export:hover:enabled { background: #93efdd; }
+QPushButton#export::menu-indicator { subcontrol-position: right center; right: 7px; }
+QMenu, QComboBox QAbstractItemView { background: #22272F; selection-background-color: #31534f; }
+QMenu::item { padding: 9px 16px; }
+QMenu::item:selected { background: #31534f; }
+QCheckBox { spacing: 8px; }
+QCheckBox::indicator { width: 15px; height: 15px; border: 1px solid #627589; border-radius: 4px; }
+QCheckBox::indicator:checked { background: #73e3cc; border: 3px solid #31534f; width: 11px; height: 11px; }
+QLineEdit:focus, QComboBox:focus { border-color: #73e3cc; }
+QDoubleSpinBox:disabled { color: #798492; }
+QLineEdit, QComboBox, QDoubleSpinBox, QSpinBox { background: #101317; padding: 4px; border: 1px solid #30363e; }
 QToolTip { color: #e9eef3; background: #22272f; border: 1px solid #30363e; }
 """
 
@@ -38,6 +50,7 @@ _PATHS = {
             "a1.5 1.5 0 0 1 3 0v6-3a1.5 1.5 0 0 1 3 0v6q0 4-3 7H9"
             "l-6-8q-1-2 1-2l3 3Z"),
     "zoom": "M16 10a6.5 6.5 0 1 1-13 0a6.5 6.5 0 1 1 13 0 M14 15L21 22 M7 10H12 M9.5 7.5V12.5",
+    "bar": "M2 8V16 M22 8V16 M2 12H22 M7 9V12 M12 7V12 M17 9V12",
     "panel": "M2 4H22V20H2Z M15 4V20",
 }
 

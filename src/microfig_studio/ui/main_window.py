@@ -2,14 +2,16 @@
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QSize
+from PySide6.QtCore import Qt, QSize, QThread
 from PySide6.QtGui import QIcon, QShortcut
 from PySide6.QtWidgets import (
     QButtonGroup, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel,
-    QMainWindow, QMessageBox, QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget,
+    QMainWindow, QMenu, QMessageBox, QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget,
 )
 
 from ..image_io import load_image
+from ..rendering import export
+from .editor import CalibrationEditor, ScaleBarEditor
 from .theme import STYLE, icon
 from .viewer import Viewer, preview
 
@@ -45,10 +47,31 @@ def strip(name, size, vertical=False):
     return frame, layout
 
 
+class ExportJob(QThread):
+    """Capture immutable input and annotation before the next edit."""
+
+    def __init__(self, image, annotation, folder, mode):
+        super().__init__()
+        self.args = image, annotation, folder, mode
+        self.paths = ()
+        self.error = ""
+
+    def run(self):
+        try:
+            self.paths = export(*self.args)
+        except Exception as exc:
+            # Include the engine's partial-success note if the PNG was saved.
+            detail = str(exc) or type(exc).__name__
+            self.error = "\n".join([detail, *getattr(exc, "__notes__", [])])
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.image = None
+        self.job = None
+        self.output_folder = ""
+        self.preview_note = ""
         self.focus_mode = False
         self.viewer = Viewer()
         self.setWindowTitle("MicroFig Studio")
@@ -73,7 +96,17 @@ class MainWindow(QMainWindow):
         self.filename.setAlignment(Qt.AlignCenter)
         self.filename.setMinimumWidth(0)
         top.addWidget(self.filename, 1)
-        top.addSpacing(235)
+        top.addSpacing(105)
+        self.export_button = button("Export", "Set a valid scale bar before exporting")
+        self.export_button.setObjectName("export")
+        self.export_button.setFixedWidth(116)
+        self.export_button.setEnabled(False)
+        menu = QMenu(self.export_button)
+        for title, mode in [("Annotated TIFF", "tiff"), ("Transparent PNG", "overlay"),
+                            ("TIFF + PNG", "both")]:
+            menu.addAction(title).triggered.connect(lambda checked=False, m=mode: self.export_image(m))
+        self.export_button.setMenu(menu)
+        top.addWidget(self.export_button)
         self.restore = button("", "Show image info (I)", self.toggle_info, "panel")
         self.restore.hide()
         top.addWidget(self.restore)
@@ -92,6 +125,10 @@ class MainWindow(QMainWindow):
             tools.addWidget(tool)
         self.pan.setChecked(True)
         self.magnifier.toggled.connect(self.viewer.set_zoom_tool)
+        self.bar_tool = button("", "Edit scale bar (B)", self.edit_bar, "bar")
+        self.bar_tool.setCheckable(True)
+        self.bar_tool.setEnabled(False)
+        tools.addWidget(self.bar_tool)
         tools.addStretch()
         body.addWidget(self.tools)
         body.addWidget(self.viewer, 1)
@@ -115,12 +152,17 @@ class MainWindow(QMainWindow):
         bottom.addWidget(self.status, 1)
         root.addWidget(footer)
         self.viewer.zoom_changed.connect(self.show_zoom)
+        self.editor.changed.connect(self.update_annotation)
         for key, action in [("Ctrl+O", self.choose), ("Ctrl+0", self.viewer.fit),
-                            ("Ctrl+1", self.viewer.native), ("H", self.pan.click),
+                            ("Ctrl+1", self.viewer.native), ("H", self.pan.click), ("B", self.edit_bar),
                             ("Z", self.magnifier.click), ("I", self.toggle_info),
                             ("Tab", self.toggle_focus), ("Ctrl++", lambda: self.viewer.zoom(1.25)),
                             ("Ctrl+-", lambda: self.viewer.zoom(0.8))]:
-            QShortcut(key, self, activated=action)
+            # Editing fields need ordinary Tab navigation and letter keys.
+            if key in ("H", "Z", "B", "I", "Tab"):
+                QShortcut(key, self.viewer, activated=action, context=Qt.WidgetShortcut)
+            else:
+                QShortcut(key, self, activated=action)
 
     def make_inspector(self):
         scroll = QScrollArea()
@@ -132,12 +174,30 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(24, 12, 20, 20)
         layout.setSpacing(16)
         tabs = QHBoxLayout()
-        tab = label("Info", "tab")
-        tab.setFixedHeight(46)
-        tabs.addWidget(tab)
+        tabs.setSpacing(2)
+        self.info_tab = button("Info", "Image information", lambda: self.select_tab(self.info_tab))
+        self.calibration_tab = button("Calibration", "Microscope spacing", self.edit_calibration)
+        self.bar_tab = button("Scale bar", "Edit scale bar", self.edit_bar)
+        for tab in (self.info_tab, self.calibration_tab, self.bar_tab):
+            tab.setObjectName("tab")
+            tab.setCheckable(True)
+            tab.setFixedHeight(46)
+            tabs.addWidget(tab)
+        self.calibration_tab.setEnabled(False)
+        self.bar_tab.setEnabled(False)
+        self.info_tab.setChecked(True)
         tabs.addStretch()
         tabs.addWidget(button("", "Hide image info (I)", self.toggle_info, "panel"))
         layout.addLayout(tabs)
+        self.calibration = CalibrationEditor()
+        self.calibration.hide()
+        layout.addWidget(self.calibration)
+        self.editor = ScaleBarEditor()
+        self.calibration.spacing_changed.connect(self.editor.set_spacing)
+        self.calibration.next_button.clicked.connect(self.edit_bar)
+        self.editor.calibrate.clicked.connect(self.edit_calibration)
+        self.editor.hide()
+        layout.addWidget(self.editor)
         self.name = label("No image open", "heading")
         layout.addWidget(self.name)
         self.kind = label("Open or drop a TIFF to inspect it.")
@@ -159,10 +219,11 @@ class MainWindow(QMainWindow):
         rule.setFixedHeight(1)
         fields.addWidget(rule)
         fields.addWidget(label("Spatial calibration", "heading"))
-        badge = label("Not set", "warning")
-        badge.setStyleSheet("background: #382e23; border-radius: 5px; padding: 6px 12px;")
-        fields.addWidget(badge, alignment=Qt.AlignLeft)
-        fields.addWidget(label("No verified pixel spacing."))
+        self.badge = label("Not set", "warning")
+        fields.addWidget(self.badge, alignment=Qt.AlignLeft)
+        self.spacing_text = label("No verified pixel spacing.")
+        self.spacing_text.setWordWrap(True)
+        fields.addWidget(self.spacing_text)
         self.range_button = button("Display range ▸", "Preview only")
         self.range_button.setCheckable(True)
         fields.addWidget(self.range_button)
@@ -192,6 +253,86 @@ class MainWindow(QMainWindow):
         self.properties.hide()
         layout.addStretch()
         return scroll
+
+    def edit_bar(self):
+        if self.image is None:
+            return
+        if self.focus_mode:
+            self.toggle_focus()
+        if self.inspector.isHidden():
+            self.toggle_info()
+        self.select_tab(self.bar_tab)
+
+    def edit_calibration(self):
+        self.select_tab(self.calibration_tab)
+        self.calibration.x.setFocus()
+
+    def select_tab(self, selected):
+        # Navigation never resets measurements, appearance or the live layer.
+        for tab in (self.info_tab, self.calibration_tab, self.bar_tab):
+            tab.setChecked(tab is selected)
+        self.bar_tool.setChecked(selected is self.bar_tab)
+        self.editor.setVisible(selected is self.bar_tab)
+        self.calibration.setVisible(selected is self.calibration_tab)
+        self.name.setVisible(selected is self.info_tab)
+        self.kind.setVisible(selected is self.info_tab)
+        self.properties.setVisible(selected is self.info_tab and self.image is not None)
+        self.inspector.verticalScrollBar().setValue(0)
+
+    def update_annotation(self):
+        patch, spacing = self.editor.annotation, self.editor.spacing
+        self.viewer.annotation = patch
+        self.viewer.update()
+        self.export_button.setEnabled(patch is not None and self.job is None)
+        self.export_button.setToolTip("Export the visible scale bar" if patch else
+                                      "Set a valid scale bar before exporting")
+        self.badge.setText("Manual" if spacing else "Not set")
+        self.badge.setStyleSheet(("background: #203d3e; color: #73e3cc;" if spacing else
+                                  "background: #382e23; color: #f1be75;") +
+                                 "border-radius: 5px; padding: 6px 12px;")
+        detail = "No verified pixel spacing."
+        status = "Calibration not set"
+        if spacing:
+            y = f"{spacing.y} µm/px" if spacing.y is not None else "unknown"
+            detail = f"X  {spacing.x} µm/px\nY  {y}"
+            status = "Bar hidden" if not self.editor.visible_bar.isChecked() else "Check scale bar"
+        if patch:
+            status = f"{patch.geometry.requested_um:g} µm  ·  {patch.geometry.width_px} px"
+        self.spacing_text.setText(detail)
+        self.status.setText(self.preview_note + status)
+        self.status.setStyleSheet("color: #73e3cc;" if patch else "")
+
+    def export_image(self, mode):
+        if self.job is not None or self.editor.annotation is None:
+            return
+        folder = QFileDialog.getExistingDirectory(self, "Choose a separate output folder",
+                                                   self.output_folder)
+        if not folder:
+            return
+        self.job = ExportJob(self.image, self.editor.annotation, folder, mode)
+        self.export_button.setEnabled(False)
+        self.export_button.setText("Saving…")
+        self.job.finished.connect(self.export_finished)
+        self.job.start()
+
+    def export_finished(self):
+        job, self.job = self.job, None
+        job.deleteLater()
+        self.export_button.setText("Export")
+        self.update_annotation()
+        if job.error:
+            QMessageBox.warning(self, "Export incomplete", job.error)
+        else:
+            self.output_folder = str(job.paths[0].parent)
+            QMessageBox.information(self, "Export verified", "\n".join(map(str, job.paths)))
+
+    def closeEvent(self, event):
+        # A verified output must finish publishing before Qt frees its worker.
+        if self.job is not None:
+            event.ignore()
+            QMessageBox.information(self, "Export in progress", "Wait for export to finish before closing.")
+        else:
+            super().closeEvent(event)
 
     def show_zoom(self, factor, fitting):
         self.percent.setText(f"{factor:.0%}" if factor >= 0.1 else f"{factor:.2%}")
@@ -234,11 +375,16 @@ class MainWindow(QMainWindow):
             item.setText(item.fontMetrics().elidedText(info.path.name, Qt.ElideMiddle, 250))
             item.setToolTip(str(info.path))
         self.kind.setText("Single-plane TIFF")
-        self.properties.show()
+        self.bar_tool.setEnabled(True)
+        self.calibration_tab.setEnabled(True)
+        self.bar_tab.setEnabled(True)
+        self.preview_note = ""
+        self.editor.reset_image(info)
+        self.calibration.reset_image()
+        self.properties.setVisible(self.info_tab.isChecked())
         dims = f"{info.width} × {info.height} px"
         channels = "RGB" if info.channels == 3 else "Grayscale"
         self.summary.setText(f"{dims}    ·    {channels}    ·    {info.bits_per_sample}-bit")
-        self.status.setText("Calibration not set")
         self.values["Dimensions"].setText(dims)
         self.values["Channels"].setText(channels)
         self.values["Bit depth"].setText(f"{info.bits_per_sample} bits / channel")
@@ -268,8 +414,8 @@ class MainWindow(QMainWindow):
         self.viewer.update()
         self.low.setValue(low)
         self.high.setValue(high)
-        note = "" if (low, high) == (0, 65535) else f"Preview {low}–{high}   ·   "
-        self.status.setText(note + "Calibration not set")
+        self.preview_note = "" if (low, high) == (0, 65535) else f"Preview {low}–{high}   ·   "
+        self.update_annotation()
 
     def dragEnterEvent(self, event):
         if event.mimeData().hasUrls():

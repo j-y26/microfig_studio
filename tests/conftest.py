@@ -24,3 +24,15 @@ def qt():
     """Share one Qt application between font, rendering and desktop tests."""
     from PySide6.QtWidgets import QApplication
     return QApplication.instance() or QApplication(["test", "-platform", "offscreen"])
+
+
+@pytest.fixture
+def window(qt):
+    from microfig_studio.ui.main_window import MainWindow
+    widget = MainWindow()
+    widget.show()
+    qt.processEvents()
+    yield widget
+    widget.close()
+    widget.deleteLater()
+    qt.processEvents()

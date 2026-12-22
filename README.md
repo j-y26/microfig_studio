@@ -1,10 +1,8 @@
 # MicroFig Studio
 
-An offline Python toolkit for preparing microscopy images. Step 1 provides
-TIFF inspection, read-only decoding and verified lossless copies. Step 2
-calculates horizontal scale bar geometry. Step 3 renders a shared
-annotation for a native-depth TIFF and transparent PNG. Step 4 adds the
-desktop TIFF viewer. Annotation and export still use the Python API.
+An offline desktop viewer for microscopy TIFFs. Inspect one image, enter
+verified spatial calibration, preview a horizontal scale bar and export a
+native-depth TIFF, a transparent PNG overlay or both.
 
 ## Set up and test
 
@@ -47,17 +45,42 @@ view only after successful decoding. No edits are written to the source.
 | --- | --- |
 | H, then drag | Pan. Middle-button drag works with either tool. |
 | Z, then click | Zoom in. Alt-click zooms out. |
+| B | Open the scale bar inspector |
 | Wheel | Zoom around the pointer |
 | Double-click or Ctrl+0 | Fit and follow window size |
 | Ctrl+1 | One source pixel per physical display pixel |
 | I | Toggle the right inspector |
-| Tab | Toggle focus mode and restore the previous inspector state |
+| Tab | Toggle focus mode while the canvas has focus. Navigate fields in the inspector. |
 
 The 16-bit preview starts at 0–65535. Expand **Display range** to fit the
 observed range or enter limits. RGB uses the same limits across channels.
 The footer shows any adjusted range. Changes affect the 8-bit screen
 preview only and reset on open. The viewer uses full-image buffers, so
 loading large TIFFs can temporarily pause the interface.
+
+## Edit and export a scale bar
+
+1. Open a TIFF and choose **Calibration** in the right inspector.
+2. Enter the verified **X** spacing in µm/px for this specific image. Y is
+   optional. The horizontal bar uses X even if the two spacings differ.
+3. Click **Edit scale bar** or the ruler. Enter a length in nm, µm or mm.
+   Switching units converts an explicit length.
+   Clear the field to suggest a round length (1, 2 or 5 times a power of ten)
+   nearest 17.5% of the field width. Review the actual raster length in µm.
+4. Select a preset, corner, color and optional label. **Advanced** controls
+   thickness, margins, font and background. Size units apply to all numeric
+   style dimensions except panel width, which is always in mm. Changing size
+   units reinterprets the values. It leaves physical bar length unchanged.
+5. Toggle **Show scale bar** to compare with the original. A hidden or invalid
+   bar disables export. Grayscale images require achromatic colors.
+6. Choose **Export** and a separate existing output directory. The worker
+   captures the current image and bar, then verifies each file independently.
+   A white bar at 65535 can change auto-scaling in external 16-bit viewers.
+
+Switching tabs keeps the preview and settings intact. Appearance presets never
+change microscope spacing. Calibration and length reset on each successful open. Appearance and the
+last successful output folder last for this session only. No microscope
+profiles are inferred from TIFF resolution, names or image dimensions.
 
 ## Inspect and copy one image
 

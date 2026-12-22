@@ -1,0 +1,193 @@
+"""Single-image editing and export through the real inspector and worker."""
+
+import numpy as np
+import pytest
+import tifffile as tif
+from PySide6.QtCore import QPointF, Qt
+from PySide6.QtGui import QColor, QImage
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QColorDialog, QFileDialog, QMessageBox
+
+from microfig_studio.rendering import CORNERS
+
+
+@pytest.fixture
+def editor(window, paths, qt):
+    source, _ = paths
+    # Restricted 16-bit range makes accidental 8-bit preview export obvious.
+    tif.imwrite(source, np.arange(256 * 512, dtype="uint16").reshape(256, 512) % 4096)
+    assert window.open_path(source)
+    QTest.keyClick(window.viewer, Qt.Key_B)
+    qt.processEvents()
+    assert window.editor.isVisible()
+    return window.editor
+
+
+def test_manual_units_and_suggestion(window, editor, qt):
+    assert window.viewer.annotation is None and not window.export_button.isEnabled()
+    editor.calibrate.click()
+    assert window.calibration.isVisible() and not editor.isVisible()
+    QTest.keyClicks(window.calibration.x, "0.2")
+    QTest.keyClick(window.calibration.x, Qt.Key_Tab)
+    assert not window.focus_mode
+    assert editor.annotation.geometry.width_px == 100
+    assert "20" in editor.length.placeholderText()
+    window.calibration.y.setText("0.5")
+    assert "Unequal" in editor.message.text()
+    window.calibration.next_button.click()
+    assert editor.isVisible() and not window.calibration.isVisible()
+    assert editor.calibrate.isHidden()
+    editor.length.setText("16")
+    for unit in ["nm", "mm", "µm"]:
+        editor.units.setCurrentText(unit)
+        assert editor.annotation.geometry.requested_um == 16
+        assert editor.annotation.geometry.width_px == 80
+    window.calibration_tab.click()
+    window.calibration.x.setText("0.125")
+    window.bar_tab.click()
+    assert editor.annotation.geometry.width_px == 128
+    editor.length.clear()
+    assert editor.annotation.geometry.requested_um == 10
+    window.info_tab.click()
+    assert window.badge.text() == "Manual"
+    assert window.viewer.annotation is editor.annotation
+    window.toggle_info()
+    window.bar_tool.click()
+    qt.processEvents()
+    assert window.inspector.isVisible() and editor.isVisible()
+
+
+def test_no_stale_bar(window, editor, paths):
+    window.calibration.x.setText("0.25")
+    for edit, value in [(window.calibration.x, ""), (window.calibration.x, "-1"), (window.calibration.y, "nan"),
+                        (editor.length, "abc"), (editor.length, "0"), (editor.length, "999")]:
+        previous = edit.text()
+        edit.setText(value)
+        assert window.viewer.annotation is None and not window.export_button.isEnabled()
+        edit.setText(previous)
+        assert window.export_button.isEnabled()
+    editor.visible_bar.click()
+    assert window.viewer.annotation is None and not window.export_button.isEnabled()
+    editor.visible_bar.click()
+    editor.sizes["margin_x"].setValue(1000)
+    assert "fit" in editor.message.text() and not window.export_button.isEnabled()
+    editor.preset.setCurrentIndex(2)
+    assert window.export_button.isEnabled()
+    other = paths[0].with_name("another.tif")
+    tif.imwrite(other, np.ones((256, 512), dtype="uint8"))
+    assert window.open_path(other)
+    assert window.calibration.x.text() == window.calibration.y.text() == editor.length.text() == ""
+    assert window.viewer.annotation is None and not window.export_button.isEnabled()
+    assert editor.label.isChecked()
+
+
+def test_style_and_placement(editor, window, monkeypatch):
+    window.calibration.x.setText("0.2")
+    editor.preset.setCurrentIndex(1)
+    assert np.all(editor.annotation.rgba[..., :3] == 0)
+    editor.preset.setCurrentIndex(2)
+    assert editor.label.isChecked()
+    editor.sizing.setCurrentText("px")
+    editor.backdrop.click()
+    editor.bold.click()
+    for index, corner in enumerate(CORNERS):
+        editor.corner.setCurrentIndex(index)
+        patch = editor.annotation
+        h, w = patch.rgba.shape[:2]
+        assert patch.x == (3 if corner.endswith("left") else 512 - 3 - w)
+        assert patch.y == (3 if corner.startswith("top") else 256 - 3 - h)
+        assert patch.rgba[0, 0, 3] == 160
+        assert patch.geometry.width_px == 100
+    monkeypatch.setattr(QColorDialog, "getColor", lambda *_: QColor(10, 100, 50))
+    editor.color.click()
+    assert "Grayscale" in editor.message.text()
+    assert not window.export_button.isEnabled()
+
+
+def run_export(window, folder, mode, qt, monkeypatch):
+    messages = []
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *_: str(folder))
+    monkeypatch.setattr(QMessageBox, "information", lambda _, title, msg: messages.append((title, msg)))
+    monkeypatch.setattr(QMessageBox, "warning", lambda _, title, msg: messages.append((title, msg)))
+    action = window.export_button.menu().actions()[mode]
+    action.trigger()
+    if folder:
+        assert not window.export_button.isEnabled()
+        assert window.job.wait(5000)
+        qt.processEvents()
+    assert window.job is None and window.export_button.isEnabled()
+    return messages
+
+
+@pytest.mark.parametrize("mode", [0, 1, 2])
+def test_export_matches_preview(window, editor, paths, qt, monkeypatch, mode):
+    source, output = paths
+    original = source.read_bytes()
+    window.fit_intensity()
+    window.calibration.x.setText("0.2")
+    editor.sizing.setCurrentText("px")
+    editor.sizes["thickness"].setValue(4)
+    patch = editor.annotation
+    window.viewer.native()
+    window.viewer.origin = QPointF(10, 10)
+    qt.processEvents()
+    screen = window.viewer.grab().toImage()
+    origin = round(10 * screen.devicePixelRatio())
+    assert screen.pixelColor(origin + patch.x, origin + patch.y).red() == 255
+    assert screen.pixelColor(origin + patch.x - 1, origin + patch.y).red() != 255
+    assert window.viewer.annotation is patch
+    folder = output.parent
+    result = run_export(window, folder, mode, qt, monkeypatch)
+    assert result[0][0] == "Export verified"
+    tiff = folder / f"{source.stem}_sb.tif"
+    png = folder / f"{source.stem}_overlay.png"
+    assert tiff.exists() == (mode != 1)
+    assert png.exists() == (mode != 0)
+    mask = np.zeros((256, 512), dtype=bool)
+    mask[249:253, 409:509] = True
+    if png.exists():
+        canvas = QImage(str(png)).convertToFormat(QImage.Format_RGBA8888)
+        rgba = np.frombuffer(canvas.constBits(), dtype=np.uint8).reshape(256, 512, 4)
+        assert np.array_equal(rgba[..., 3] > 0, mask)
+    if tiff.exists():
+        samples = tif.imread(tiff)
+        assert np.all(samples[mask] == 65535)
+        np.testing.assert_array_equal(samples[~mask], window.image.pixels[~mask], strict=True)
+    assert source.read_bytes() == original
+
+
+def test_cancel_and_blocked_destination(window, editor, paths, qt, monkeypatch):
+    window.calibration.x.setText("0.2")
+    assert not run_export(window, "", 2, qt, monkeypatch)
+    source, _ = paths
+    result = run_export(window, source.parent, 2, qt, monkeypatch)
+    assert result[0][0] == "Export incomplete" and "source folder" in result[0][1]
+    assert list(source.parent.iterdir()) == [source]
+
+
+def test_calibration_and_appearance_are_independent(window, editor):
+    window.calibration_tab.click()
+    calibration = window.calibration
+    assert calibration.isVisible() and not editor.isVisible()
+    calibration.x.setText("0.25")
+    calibration.y.setText("0.32")
+    calibration.next_button.click()
+    editor.length.setText("15")
+    editor.preset.setCurrentIndex(2)
+    assert (calibration.x.text(), calibration.y.text()) == ("0.25", "0.32")
+    assert editor.annotation.geometry.width_px == 60
+    style = editor.style_settings()
+    patch = editor.annotation
+    window.calibration_tab.click()
+    assert window.viewer.annotation is patch
+    calibration.x.setText("0.125")
+    window.bar_tab.click()
+    assert editor.style_settings() == style
+    assert editor.length.text() == "15"
+    assert editor.annotation.geometry.width_px == 120
+    window.calibration_tab.click()
+    calibration.x.clear()
+    assert not calibration.next_button.isEnabled()
+    assert not window.export_button.isEnabled()
+    window.bar_tab.click()
+    assert editor.calibrate.isVisible() and editor.style_settings() == style

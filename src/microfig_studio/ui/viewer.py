@@ -32,6 +32,7 @@ class Viewer(QWidget):
     def __init__(self):
         super().__init__()
         self.frame = QImage()
+        self.annotation = None
         self.origin = QPointF()
         self.scale = 1.0
         self.fitting = True
@@ -41,6 +42,7 @@ class Viewer(QWidget):
         self.setFocusPolicy(Qt.StrongFocus)
 
     def set_frame(self, frame: QImage):
+        self.annotation = None
         self.frame = frame
         self.drag = None
         self.set_zoom_tool(self.zoom_tool)
@@ -143,3 +145,12 @@ class Viewer(QWidget):
             # the specimen at every zoom level and never enters an export.
             painter.fillRect(bounds.adjusted(-1, -1, 1, 1), QColor("#62666C"))
             painter.drawImage(bounds, self.frame)
+            # Draw the exact export patch in the same source coordinate system.
+            # No display intensity lookup is applied to the annotation.
+            if self.annotation is not None:
+                patch = self.annotation
+                h, w = patch.rgba.shape[:2]
+                layer = QImage(patch.rgba.data, w, h, w * 4, QImage.Format_RGBA8888)
+                painter.drawImage(QRectF(bounds.x() + patch.x * self.scale,
+                                         bounds.y() + patch.y * self.scale,
+                                         w * self.scale, h * self.scale), layer)

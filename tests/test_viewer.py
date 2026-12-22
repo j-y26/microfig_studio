@@ -8,19 +8,6 @@ from PySide6.QtGui import QDragEnterEvent, QDropEvent, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
-from microfig_studio.ui.main_window import MainWindow
-
-
-@pytest.fixture
-def window(qt):
-    widget = MainWindow()
-    widget.show()
-    qt.processEvents()
-    yield widget
-    widget.close()
-    widget.deleteLater()
-    qt.processEvents()
-
 
 @pytest.mark.parametrize("rgb", [False, True])
 def test_open_preview(window, paths, gradient, rgb, monkeypatch, qt):
