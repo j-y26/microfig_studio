@@ -6,7 +6,7 @@ from PySide6.QtCore import Qt, QSize, QThread
 from PySide6.QtGui import QIcon, QShortcut
 from PySide6.QtWidgets import (
     QButtonGroup, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel,
-    QAbstractSpinBox, QMainWindow, QMenu, QMessageBox, QPushButton, QScrollArea, QSpinBox,
+    QAbstractSpinBox, QCheckBox, QComboBox, QMainWindow, QMenu, QMessageBox, QPushButton, QScrollArea, QSpinBox,
     QVBoxLayout, QWidget,
 )
 
@@ -15,7 +15,7 @@ from ..image_io import load_image
 from ..rendering import export, format_length
 from .editor import CalibrationEditor, ScaleBarEditor
 from .theme import STYLE, icon
-from .viewer import Viewer, intensity_limits, preview
+from .viewer import DEPTHS, Viewer, data_depth, intensity_limits, preview
 
 
 def label(text="", role="muted"):
@@ -76,6 +76,8 @@ class MainWindow(QMainWindow):
         self.job = None
         self.output_folder = ""
         self.preview_note = ""
+        self.limits = (0, 65535)  # Last applied 16-bit display range
+        self.depth = 16  # Detected or chosen bits of the current 16-bit image
         self.focus_mode = False
         self.viewer = Viewer()
         self.setWindowTitle("MicroFig Studio")
@@ -181,7 +183,7 @@ class MainWindow(QMainWindow):
         tabs = QHBoxLayout()
         tabs.setSpacing(2)
         self.info_tab = button("Info", "Image information", lambda: self.select_tab(self.info_tab))
-        self.calibration_tab = button("Calibration", "Microscope spacing", self.edit_calibration)
+        self.calibration_tab = button("Pixel size", "Size of one pixel", self.edit_calibration)
         self.bar_tab = button("Scale bar", "Edit scale bar", self.edit_bar)
         for tab in (self.info_tab, self.calibration_tab, self.bar_tab):
             tab.setObjectName("tab")
@@ -223,31 +225,33 @@ class MainWindow(QMainWindow):
         rule = QFrame(objectName="rule")
         rule.setFixedHeight(1)
         fields.addWidget(rule)
-        fields.addWidget(label("Spatial calibration", "heading"))
-        self.badge = label("Not set", "warning")
-        fields.addWidget(self.badge, alignment=Qt.AlignLeft)
-        self.spacing_text = label("No verified pixel spacing.")
-        self.spacing_text.setWordWrap(True)
-        fields.addWidget(self.spacing_text)
         self.range_button = button("Display range ▸", "Preview only", role="disclosure")
         self.range_button.setCheckable(True)
         fields.addWidget(self.range_button)
         self.range_panel = QWidget()
         form = QFormLayout(self.range_panel)
         form.setContentsMargins(0, 0, 0, 0)
+        self.depth_choice = QComboBox()
+        self.depth_choice.addItems([f"{bits}-bit · 0–{2 ** bits - 1}" for bits in DEPTHS])
+        self.depth_choice.setToolTip("Bits the camera used. Detected from the brightest pixel.")
+        self.depth_choice.activated.connect(self.choose_depth)
+        form.addRow("Bit depth", self.depth_choice)
         self.low, self.high = QSpinBox(), QSpinBox()
         for title, spin in [("Minimum", self.low), ("Maximum", self.high)]:
             spin.setRange(0, 65535)
             spin.setButtonSymbols(QAbstractSpinBox.NoButtons)
+            spin.setToolTip("Press Enter to apply. Source intensities stay unchanged.")
+            spin.editingFinished.connect(self.apply_range)
             form.addRow(title, spin)
-        presets = QHBoxLayout()
-        presets.addWidget(button("Full range", "Show 0–65535", lambda: self.display(0, 65535),
-                                 role="action"), 1)
-        presets.addWidget(button("Fit intensity", "Use one range for all channels",
-                                 self.fit_intensity, role="action"), 1)
-        form.addRow(presets)
-        form.addRow(button("Apply to preview", "Source intensities stay unchanged",
-                           lambda: self.display(self.low.value(), self.high.value()), role="action"))
+        self.range_message = label("Minimum must be below maximum.", "warning")
+        self.range_message.hide()
+        form.addRow(self.range_message)
+        form.addRow(button("Fit intensity", "Stretch to the darkest and brightest pixel",
+                           self.fit_intensity, role="action"))
+        self.keep_range = QCheckBox("Keep for next image")
+        self.keep_range.setToolTip("Open the next 16-bit image with this range instead of fitting it")
+        self.keep_range.toggled.connect(self.show_range_note)
+        form.addRow(self.keep_range)
         fields.addWidget(self.range_panel)
         self.details = label()
         details_button = button("TIFF details ▸", "Show TIFF properties", role="disclosure")
@@ -295,21 +299,13 @@ class MainWindow(QMainWindow):
         self.export_button.setEnabled(patch is not None and self.job is None)
         self.export_button.setToolTip("Export the visible scale bar" if patch else
                                       "Set a valid scale bar before exporting")
-        self.badge.setText("Manual" if spacing else "Not set")
-        self.badge.setStyleSheet(("background: #203d3e; color: #73e3cc;" if spacing else
-                                  "background: #382e23; color: #f1be75;") +
-                                 "border-radius: 5px; padding: 6px 12px;")
-        detail = "No verified pixel spacing."
-        status = "Calibration not set"
+        status = "Pixel size not set"
         if spacing:
-            y = f"{spacing.y} µm/px" if spacing.y is not None else "unknown"
-            detail = f"X  {spacing.x} µm/px\nY  {y}"
             status = "Bar hidden" if not self.editor.visible_bar.isChecked() else "Check scale bar"
         if patch:
             unit = self.editor.unit
             length = format_length(convert_length(patch.geometry.requested_um, "µm", unit))
             status = f"{length} {unit}  ·  {patch.geometry.width_px} px"
-        self.spacing_text.setText(detail)
         self.status.setText(self.preview_note + status)
         self.status.setStyleSheet("color: #73e3cc;" if patch else "")
 
@@ -373,8 +369,14 @@ class MainWindow(QMainWindow):
             if Path(path).suffix.lower() not in (".tif", ".tiff"):
                 raise ValueError("Choose a .tif or .tiff image.")
             image = load_image(path)
-            # Fit 16-bit data so 12- or 14-bit acquisitions are visible at once.
-            limits = intensity_limits(image) if image.info.bits_per_sample == 16 else (0, 65535)
+            # Show 16-bit files at the camera's bit depth, so 12- or 14-bit data
+            # is visible and images from one camera share a range. A kept
+            # range overrides this to compare a series with custom limits.
+            deep = image.info.bits_per_sample == 16
+            limits, depth = (0, 65535), 16
+            if deep:
+                depth = data_depth(image)
+                limits = self.limits if self.keep_range.isChecked() else (0, 2 ** depth - 1)
             frame = preview(image, limits)
         except (OSError, ValueError, MemoryError) as error:
             QMessageBox.warning(self, "Cannot open TIFF", str(error) or "Insufficient memory.")
@@ -391,7 +393,10 @@ class MainWindow(QMainWindow):
         self.bar_tool.setEnabled(True)
         self.calibration_tab.setEnabled(True)
         self.bar_tab.setEnabled(True)
-        self.preview_note = self.range_note(*limits) if info.bits_per_sample == 16 else ""
+        if deep:
+            self.limits, self.depth = limits, depth
+            self.depth_choice.setCurrentIndex(DEPTHS.index(depth))
+        self.preview_note = self.range_note() if deep else ""
         self.editor.reset_image(info)
         self.calibration.reset_image()
         self.properties.setVisible(self.info_tab.isChecked())
@@ -406,18 +411,38 @@ class MainWindow(QMainWindow):
                              f"Photometric     {info.photometric}\nPages     {info.pages}")
         self.inspector.verticalScrollBar().setValue(0)
         self.range_button.setChecked(False)
-        self.range_button.setVisible(info.bits_per_sample == 16)
-        self.low.setValue(limits[0])
-        self.high.setValue(limits[1])
+        self.range_button.setVisible(deep)
+        self.range_message.hide()
+        if deep:
+            self.low.setValue(limits[0])
+            self.high.setValue(limits[1])
         self.viewer.setFocus()
         return True
 
     def fit_intensity(self):
         self.display(*intensity_limits(self.image))
 
-    @staticmethod
-    def range_note(low, high):
-        return "" if (low, high) == (0, 65535) else f"Preview {low}–{high}   ·   "
+    def choose_depth(self, index):
+        self.depth = DEPTHS[index]
+        self.display(0, 2 ** self.depth - 1)
+
+    def range_note(self):
+        low, high = self.limits
+        kept = self.keep_range.isChecked()
+        if kept or self.limits != (0, 2 ** self.depth - 1):
+            return f"Preview {low}–{high}{' (kept)' if kept else ''}   ·   "
+        return f"{self.depth}-bit data   ·   " if self.depth < 16 else ""
+
+    def show_range_note(self):
+        if self.image is not None and self.image.info.bits_per_sample == 16:
+            self.preview_note = self.range_note()
+            self.update_annotation()
+
+    def apply_range(self):
+        low, high = self.low.value(), self.high.value()
+        self.range_message.setVisible(low >= high)
+        if low < high and (low, high) != self.limits:
+            self.display(low, high)
 
     def display(self, low, high):
         try:
@@ -428,9 +453,11 @@ class MainWindow(QMainWindow):
         # Preserve zoom and pan while changing only the display lookup table.
         self.viewer.frame = frame
         self.viewer.update()
+        self.limits = low, high
         self.low.setValue(low)
         self.high.setValue(high)
-        self.preview_note = self.range_note(low, high)
+        self.range_message.hide()
+        self.preview_note = self.range_note()
         self.update_annotation()
 
     def dragEnterEvent(self, event):

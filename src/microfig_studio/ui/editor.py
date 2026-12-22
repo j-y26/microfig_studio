@@ -66,16 +66,36 @@ class CalibrationEditor(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(14)
-        layout.addWidget(QLabel("Microscope calibration", objectName="heading"))
-        hint = QLabel("Enter verified spacing for this image.", objectName="muted")
+        layout.addWidget(QLabel("Pixel size", objectName="heading"))
+        hint = QLabel("Enter the verified size of one pixel for this image.", objectName="muted")
         hint.setWordWrap(True)
         layout.addWidget(hint)
-        calibration = QFormLayout()
+        self.unit = "µm"
+        self.units = choices(["µm/px", "nm/px", "mm/px"])
+        self.units.setToolTip("Switching the unit converts the entered values.")
         self.x = field("Required")
-        self.y = field("Optional")
-        calibration.addRow("X  µm/px", self.x)
-        calibration.addRow("Y  µm/px", self.y)
-        layout.addLayout(calibration)
+        self.y = field("Required")
+        self.y.setAccessibleName("Pixel size in Y")
+        # One size applies to both axes. Non-square pixels split it into X and Y.
+        self.sizes = QFormLayout()
+        x_row = QHBoxLayout()
+        x_row.addWidget(self.x, 1)
+        x_row.addWidget(self.units)
+        y_row = QHBoxLayout()
+        y_row.addWidget(self.y, 1)
+        self.y_unit = QLabel(self.units.currentText(), objectName="muted")
+        # Equal widths keep the X and Y fields aligned.
+        self.units.setFixedWidth(self.units.sizeHint().width())
+        self.y_unit.setFixedWidth(self.units.sizeHint().width())
+        y_row.addWidget(self.y_unit)
+        self.x_label = QLabel("Pixel size")
+        self.sizes.addRow(self.x_label, x_row)
+        self.sizes.addRow("Y", y_row)
+        layout.addLayout(self.sizes)
+        self.non_square = QCheckBox("Non-square pixels")
+        self.non_square.setToolTip("Only if the pixel height differs from its width")
+        layout.addWidget(self.non_square)
+        self.non_square.toggled.connect(self.split_axes)
 
         self.message = QLabel()
         self.message.setWordWrap(True)
@@ -84,24 +104,51 @@ class CalibrationEditor(QWidget):
         layout.addWidget(self.next_button)
         self.x.textChanged.connect(self.validate)
         self.y.textChanged.connect(self.validate)
+        self.units.currentTextChanged.connect(self.change_unit)
+        self.split_axes(False)
+
+    def split_axes(self, split):
+        self.x_label.setText("X" if split else "Pixel size")
+        self.x.setAccessibleName("Pixel size in X" if split else "Pixel size")
+        self.sizes.setRowVisible(1, split)
+        self.validate()
+
+    def change_unit(self, text):
+        previous, self.unit = self.unit, text.removesuffix("/px")
+        self.y_unit.setText(text)
+        # Convert both axes before validating, so no mixed-unit spacing is emitted.
+        for edit in (self.x, self.y):
+            try:
+                value = convert_length(number(edit.text(), "spacing"), previous, self.unit)
+            except ValueError:
+                continue
+            edit.blockSignals(True)
+            edit.setText(format_length(value))
+            edit.blockSignals(False)
+        self.validate()
 
     def reset_image(self):
         # Do not briefly reuse one axis while clearing the other.
         self.x.clear()
         self.y.clear()
+        self.non_square.setChecked(False)
         self.validate()
 
     def validate(self):
         spacing = None
         try:
             if not self.x.text().strip():
-                raise ValueError("Horizontal bars require X spacing. Leave Y blank if unknown.")
-            x = number(self.x.text(), "X spacing")
-            y = number(self.y.text(), "Y spacing") if self.y.text().strip() else None
+                raise ValueError("Enter the pixel size to preview and export a scale bar.")
+            x = convert_length(number(self.x.text(), "pixel size"), self.unit)
+            y = x
+            if self.non_square.isChecked():
+                if not self.y.text().strip():
+                    raise ValueError("Enter the pixel size in Y, or untick non-square pixels.")
+                y = convert_length(number(self.y.text(), "Y pixel size"), self.unit)
             spacing = Spacing(x, y)
-            message = "Manual spacing for this image."
+            message = "Pixel size set for this image."
             if spacing.anisotropic:
-                message += "\nUnequal spacing. Horizontal bars use X."
+                message += "\nNon-square pixels. The horizontal bar uses X."
         except ValueError as error:
             message = str(error)
         self.message.setText(message)
@@ -240,7 +287,7 @@ class ScaleBarEditor(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(14)
-        self.calibrate = QPushButton("Set calibration  →", objectName="action")
+        self.calibrate = QPushButton("Set pixel size  →", objectName="action")
         layout.addWidget(self.calibrate)
         self.visible_bar = QCheckBox("Show scale bar")
         self.visible_bar.setChecked(True)
@@ -433,7 +480,7 @@ class ScaleBarEditor(QWidget):
         self.length.setPlaceholderText("Auto")
         try:
             if self.spacing is None:
-                raise ValueError("Calibration required for preview and export.")
+                raise ValueError("Set the pixel size to preview and export.")
             if not self.visible_bar.isChecked():
                 raise ValueError("Bar hidden. Export is paused.")
             calibration = Calibration((Candidate(self.info, self.spacing, "Manual entry"),))
@@ -448,7 +495,7 @@ class ScaleBarEditor(QWidget):
             if bar.target_px < 1:
                 message += "\nRequested length is below one pixel. Review rounding."
             if self.spacing.anisotropic:
-                message += "\nUnequal spacing. Bar uses X."
+                message += "\nNon-square pixels. Bar uses the width."
         except (ValueError, OverflowError, MemoryError) as error:
             message = str(error) or "Not enough memory for this annotation."
         self.message.setText(message)

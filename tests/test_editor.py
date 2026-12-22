@@ -32,8 +32,9 @@ def test_manual_units_and_suggestion(window, editor, qt):
     assert not window.focus_mode
     assert editor.annotation.geometry.width_px == 100
     assert "20" in editor.length.placeholderText()
+    window.calibration.non_square.click()
     window.calibration.y.setText("0.5")
-    assert "Unequal" in editor.message.text()
+    assert "Non-square" in editor.message.text()
     window.calibration.next_button.click()
     assert editor.isVisible() and not window.calibration.isVisible()
     assert editor.calibrate.isHidden()
@@ -49,7 +50,7 @@ def test_manual_units_and_suggestion(window, editor, qt):
     editor.length.clear()
     assert editor.annotation.geometry.requested_um == 10
     window.info_tab.click()
-    assert window.badge.text() == "Manual"
+    assert "Pixel size not set" not in window.status.text()
     assert window.viewer.annotation is editor.annotation
     window.toggle_info()
     window.bar_tool.click()
@@ -59,6 +60,8 @@ def test_manual_units_and_suggestion(window, editor, qt):
 
 def test_no_stale_bar(window, editor, paths):
     window.calibration.x.setText("0.25")
+    window.calibration.non_square.click()
+    window.calibration.y.setText("0.25")
     for edit, value in [(window.calibration.x, ""), (window.calibration.x, "-1"), (window.calibration.y, "nan"),
                         (editor.length, "abc"), (editor.length, "0"), (editor.length, "999")]:
         previous = edit.text()
@@ -262,3 +265,46 @@ def test_size_units_convert_without_changing_the_bar(window, editor):
     editor.reset_button.click()
     assert editor.sizing.currentText() == "px"
     assert editor.annotation.rgba.shape[0] == 5
+
+
+def test_calibration_units(window, editor):
+    calibration = window.calibration
+    calibration.units.setCurrentText("nm/px")
+    calibration.x.setText("200")
+    calibration.non_square.click()
+    calibration.y.setText("250")
+    assert editor.spacing.x == pytest.approx(0.2) and editor.spacing.y == pytest.approx(0.25)
+    editor.length.setText("20")
+    assert editor.annotation.geometry.width_px == 100
+    calibration.units.setCurrentText("µm/px")
+    assert (calibration.x.text(), calibration.y.text()) == ("0.2", "0.25")
+    assert editor.annotation.geometry.width_px == 100
+    calibration.units.setCurrentText("mm/px")
+    assert calibration.x.text() == "0.0002"
+    assert editor.spacing.x == pytest.approx(0.2)
+
+
+def test_one_pixel_size_or_separate_x_and_y(window, editor):
+    calibration = window.calibration
+    window.calibration_tab.click()
+    assert window.calibration_tab.text() == "Pixel size"
+    assert calibration.x_label.text() == "Pixel size" and not calibration.y.isVisible()
+    # One size applies to both axes.
+    calibration.x.setText("0.2")
+    assert (editor.spacing.x, editor.spacing.y) == (0.2, 0.2)
+    # Non-square pixels split the entry into X and Y rows, and Y is then required.
+    calibration.non_square.click()
+    assert calibration.x_label.text() == "X" and calibration.y.isVisible()
+    assert editor.spacing is None and "Y" in calibration.message.text()
+    calibration.y.setText("0.4")
+    assert (editor.spacing.x, editor.spacing.y) == (0.2, 0.4)
+    assert "Non-square" in calibration.message.text()
+    calibration.units.setCurrentText("nm/px")
+    assert calibration.y_unit.text() == "nm/px" and calibration.y.text() == "400"
+    # Unticking goes back to one size for both axes.
+    calibration.non_square.click()
+    assert editor.spacing.y == pytest.approx(0.2) and not calibration.y.isVisible()
+    # A new image starts square again.
+    calibration.non_square.click()
+    assert window.open_path(window.image.info.path)
+    assert not calibration.non_square.isChecked() and calibration.y.text() == ""

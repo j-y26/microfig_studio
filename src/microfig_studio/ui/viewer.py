@@ -8,6 +8,20 @@ from PySide6.QtWidgets import QWidget
 from ..models import Image
 
 
+DEPTHS = (12, 14, 16)
+
+
+def data_depth(image: Image) -> int:
+    """Guess the camera's bits from the brightest sample.
+
+    TIFFs store 12- and 14-bit acquisitions as 16-bit samples without saying
+    so. A very dim image can look shallower than it is, so callers let the
+    user change this guess.
+    """
+    peak = int(image.pixels.max())
+    return next(bits for bits in DEPTHS if peak < 2 ** bits)
+
+
 def intensity_limits(image: Image) -> tuple[int, int]:
     """Span the observed samples with one range for all channels."""
     low, high = int(image.pixels.min()), int(image.pixels.max())

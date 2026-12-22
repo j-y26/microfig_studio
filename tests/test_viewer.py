@@ -36,17 +36,22 @@ def test_range_is_preview_only(window, paths, monkeypatch):
     assert window.open_path(source)
     view = window.viewer
     view.native()
-    # 16-bit images open fitted to the observed range, and the footer says so.
+    # A brightest sample of 4095 opens as 12-bit data at 0–4095, not a custom range.
     assert view.frame.pixelColor(63, 63).red() == 255
-    assert "Preview 0–4095" in window.status.text()
+    assert window.status.text().startswith("12-bit data")
     assert (window.low.value(), window.high.value()) == (0, 4095)
+    assert window.depth_choice.currentText() == "12-bit · 0–4095"
     window.range_button.click()
-    window.display(0, 65535)
+    # Choosing a depth shows its full range.
+    window.depth_choice.setCurrentIndex(2)
+    window.depth_choice.activated.emit(2)
     assert view.frame.pixelColor(63, 63).red() == 16
-    assert "Preview" not in window.status.text()
-    window.fit_intensity()
+    assert "Preview" not in window.status.text() and "bit data" not in window.status.text()
+    window.depth_choice.setCurrentIndex(0)
+    window.depth_choice.activated.emit(0)
     assert view.frame.pixelColor(63, 63).red() == 255
     window.display(1000, 2000)
+    assert "Preview 1000–2000" in window.status.text()
     assert view.frame.pixelColor(0, 0).red() == 0
     assert view.frame.pixelColor(28, 23).red() == 128
     assert view.frame.pixelColor(63, 63).red() == 255
@@ -57,10 +62,31 @@ def test_range_is_preview_only(window, paths, monkeypatch):
     assert warnings and window.low.value() == 1000
     np.testing.assert_array_equal(window.image.pixels, samples, strict=True)
     assert original == source.read_bytes()
-    window.display(0, 65535)
     window.open_path(source)
-    assert "Preview 0–4095" in window.status.text()
+    assert window.status.text().startswith("12-bit data")
     assert view.frame.pixelColor(63, 63).red() == 255
+
+
+@pytest.mark.parametrize("peak, depth", [(0, 12), (900, 12), (4095, 12), (4096, 14),
+                                         (16383, 14), (16384, 16), (65535, 16)])
+def test_bit_depth_default(window, paths, peak, depth):
+    source, _ = paths
+    samples = np.zeros((8, 8), dtype="uint16")
+    samples[0, 0] = peak
+    tif.imwrite(source, samples)
+    assert window.open_path(source)
+    assert window.limits == (0, 2 ** depth - 1) and window.depth == depth
+    assert ("bit data" in window.status.text()) == (depth < 16)
+
+
+def test_fit_intensity_differs_from_depth_default(window, paths):
+    source, _ = paths
+    tif.imwrite(source, np.linspace(800, 3300, 64, dtype="uint16").reshape(8, 8))
+    assert window.open_path(source)
+    assert window.limits == (0, 4095)
+    window.fit_intensity()
+    assert window.limits == (800, 3300) and "Preview 800–3300" in window.status.text()
+    assert window.viewer.frame.pixelColor(7, 7).red() == 255
 
 
 @pytest.mark.parametrize("value", [0, 700, 65535])
@@ -159,3 +185,40 @@ def test_dark_image_boundary(window, paths, qt):
         assert color(-round(3 * ratio)) == color(length + round(3 * ratio)) == "#303236"
         assert color(-1) == color(length) == "#62666c"
         assert color(0) == color(length - 1) == "#000000"
+
+
+def test_live_range_and_keep_for_next_image(window, paths, qt):
+    source, _ = paths
+    tif.imwrite(source, np.arange(4096, dtype="uint16").reshape(64, 64))
+    assert window.open_path(source)
+    view = window.viewer
+    window.range_button.click()
+    # Typing a limit applies on Enter, without an Apply button.
+    window.low.setValue(1000)
+    window.high.setValue(2000)
+    window.high.editingFinished.emit()
+    assert view.frame.pixelColor(28, 23).red() == 128
+    assert "Preview 1000–2000" in window.status.text()
+    # An inverted range is reported inline and leaves the preview unchanged.
+    window.low.setValue(2500)
+    window.low.editingFinished.emit()
+    assert window.range_message.isVisible()
+    assert window.limits == (1000, 2000) and view.frame.pixelColor(28, 23).red() == 128
+    window.low.setValue(1000)
+    window.low.editingFinished.emit()
+    assert not window.range_message.isVisible()
+
+    window.keep_range.click()
+    assert "Preview 1000–2000 (kept)" in window.status.text()
+    eight_bit = source.with_name("eight.tif")
+    tif.imwrite(eight_bit, np.zeros((8, 8), dtype="uint8"))
+    other = source.with_name("other.tif")
+    tif.imwrite(other, np.full((8, 8), 1500, dtype="uint16"))
+    # An 8-bit image in between does not reset the kept range.
+    assert window.open_path(eight_bit) and window.open_path(other)
+    assert window.limits == (1000, 2000)
+    assert view.frame.pixelColor(0, 0).red() == 128
+    assert "(kept)" in window.status.text()
+    window.keep_range.click()
+    assert window.open_path(other)
+    assert window.limits == (0, 4095) and "(kept)" not in window.status.text()

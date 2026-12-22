@@ -52,18 +52,28 @@ view only after successful decoding. No edits are written to the source.
 | I | Toggle the right inspector |
 | Tab | Toggle focus mode while the canvas has focus. Navigate fields in the inspector. |
 
-A 16-bit preview opens fitted to the image's observed intensity range, so
-12- and 14-bit acquisitions are visible at once. Expand **Display range** to
-show the full 0–65535 range or enter limits. RGB uses the same limits across
-channels. The footer shows any range other than 0–65535. Changes affect the
-8-bit screen preview only and reset to the fitted range on open. The viewer uses full-image buffers, so
-loading large TIFFs can temporarily pause the interface.
+The display range maps stored values to screen brightness: the minimum and
+below show black, the maximum and above show white. It never changes the
+data or the exports, and it is not a threshold. 8-bit images always show
+0–255. TIFFs store 12- and 14-bit camera data as 16-bit samples without
+recording the real depth, so a 16-bit image opens at 0–4095, 0–16383 or
+0–65535, depending on its brightest pixel. Images from one camera therefore
+share a range and look comparable. The footer shows the detected depth. A
+very dim image can be detected as shallower than it is. Expand
+**Display range** to choose the bit depth, **Fit intensity** to the darkest
+and brightest pixel, or type limits and press Enter. Tick **Keep for next
+image** to open later 16-bit images with the same custom limits. This lasts
+for the session and the footer marks it as kept. RGB uses the same limits
+across channels. The viewer uses full-image buffers, so loading large TIFFs can
+temporarily pause the interface.
 
 ## Edit and export a scale bar
 
-1. Open a TIFF and choose **Calibration** in the right inspector.
-2. Enter the verified **X** spacing in µm/px for this specific image. Y is
-   optional. The horizontal bar uses X even if the two spacings differ.
+1. Open a TIFF and choose **Pixel size** in the right inspector.
+2. Enter the verified size of one pixel for this specific image in nm/px,
+   µm/px or mm/px. Switching the unit converts the entry. One value applies
+   to both X and Y. Tick **Non-square pixels** only if they differ, then enter
+   X and Y separately. The horizontal bar always uses X.
 3. Click **Edit scale bar** or the ruler. Enter a length in nm, µm or mm.
    Switching units converts an explicit length.
    Clear the field to suggest a round length (1, 2 or 5 times a power of ten)
@@ -83,7 +93,7 @@ loading large TIFFs can temporarily pause the interface.
    A white bar at 65535 can change auto-scaling in external 16-bit viewers.
 
 Switching tabs keeps the preview and settings intact. Appearance never
-changes microscope spacing. Calibration and length reset on each successful open. Appearance and the
+changes the pixel size. Pixel size and length reset on each successful open. Appearance and the
 last successful output folder last for this session only. No microscope
 profiles are inferred from TIFF resolution, names or image dimensions.
 
