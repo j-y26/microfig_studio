@@ -1,0 +1,217 @@
+"""Lay out once in source pixels and reuse the same RGBA samples for both exports."""
+
+from dataclasses import dataclass, replace
+from decimal import Decimal
+from itertools import count
+from math import ceil, isfinite
+from pathlib import Path
+from typing import Literal
+
+import numpy as np
+from PySide6.QtGui import QColor, QFont, QGuiApplication, QImage, QPainter, QPainterPath
+
+from .calibration import BarGeometry, Calibration
+from .image_io import ImageError, save_tiff, verified_output
+from .models import Image, ImageInfo
+
+RGBA = tuple[int, int, int, int]
+CORNERS = ("top-left", "top-right", "bottom-left", "bottom-right")
+
+
+@dataclass(frozen=True)
+class Style:
+    """All distances use the selected sizing mode. Colors are straight 8-bit RGBA."""
+
+    corner: str = "bottom-right"
+    sizing: Literal["pt", "px", "%"] = "pt"
+    panel_mm: float = 50
+    thickness: float = 1
+    margin_x: float = 3
+    margin_y: float = 3
+    color: RGBA = (255, 255, 255, 255)
+    label: bool = False
+    font_size: float = 7
+    font_family: str = "sans-serif"
+    bold: bool = False
+    gap: float = 1
+    background: RGBA | None = None
+    padding: float = 2
+
+    def scale(self, width: int) -> float:
+        """Return source pixels per style unit, independent of monitor DPI."""
+        if self.sizing == "px":
+            return 1
+        if self.sizing == "%":
+            return width / 100
+        if self.sizing != "pt" or not isfinite(self.panel_mm) or self.panel_mm <= 0:
+            raise ValueError("Use px, %, or pt with a positive panel width in mm.")
+        return width * 25.4 / (72 * self.panel_mm)
+
+
+PUBLICATION_WHITE = Style()
+PUBLICATION_BLACK = Style(color=(0, 0, 0, 255))
+LABELED_WHITE = Style(label=True)
+
+
+@dataclass(frozen=True, eq=False)
+class Annotation:
+    """Small transparent patch. The origin is the upper left in source pixels."""
+
+    info: ImageInfo
+    geometry: BarGeometry
+    x: int
+    y: int
+    rgba: np.ndarray
+
+    @property
+    def region(self) -> tuple[slice, slice]:
+        height, width = self.rgba.shape[:2]
+        return slice(self.y, self.y + height), slice(self.x, self.x + width)
+
+
+def _color(value: RGBA, channels: int) -> QColor:
+    if len(value) != 4 or any(type(c) is not int or not 0 <= c <= 255 for c in value):
+        raise ValueError("Provide four integer RGBA components from 0 to 255.")
+    if channels == 1 and len(set(value[:3])) != 1:
+        raise ValueError("Grayscale images require achromatic annotations.")
+    return QColor(*value)
+
+
+def render(calibration: Calibration, length: float, unit: str = "µm",
+           style: Style = PUBLICATION_WHITE) -> Annotation:
+    """Rasterize only the annotation. No specimen samples enter this function."""
+    info = calibration.effective.image
+    bar = calibration.horizontal_bar(length, unit)
+    if style.corner not in CORNERS:
+        raise ValueError("Choose a valid corner.")
+    color = _color(style.color, info.channels)
+    if not color.alpha():
+        raise ValueError("The bar must be visible.")
+    scale = style.scale(info.width)
+
+    def px(value: float, *, required: bool = False) -> int:
+        scaled = value * scale
+        if not isfinite(scaled) or scaled < 0 or (required and scaled == 0):
+            raise ValueError("Invalid annotation size.")
+        return max(int(required), int(scaled + 0.5))
+
+    thickness = px(style.thickness, required=True)
+    mx, my = px(style.margin_x), px(style.margin_y)
+    background = _color(style.background, info.channels) if style.background is not None else None
+    pad = px(style.padding) if background and background.alpha() else 0
+
+    # Position the actual glyph outlines, including the descender of µ.
+    # A hidden label reserves no gap or text space.
+    path = QPainterPath()
+    text_width = text_height = gap = 0
+    if style.label:
+        if not isinstance(QGuiApplication.instance(), QGuiApplication):
+            raise RuntimeError("Create a QGuiApplication before rendering text.")
+        size = px(style.font_size, required=True)
+        if size > 32767:
+            raise ValueError("Font size exceeds the supported rendering range.")
+        font = QFont(style.font_family)
+        font.setPixelSize(size)
+        font.setBold(style.bold)
+        number = format(Decimal(str(length)), "f")
+        if "." in number:
+            number = number.rstrip("0").rstrip(".")
+        symbol = "µm" if unit in ("um", "μm") else unit
+        path.addText(0, 0, font, f"{number} {symbol}")
+        bounds = path.boundingRect()
+        if bounds.isEmpty():
+            raise ImageError("The selected font produced no label.")
+        text_width, text_height = ceil(bounds.width()), ceil(bounds.height())
+        gap = px(style.gap)
+
+    width = max(bar.width_px, text_width) + 2 * pad
+    height = thickness + text_height + gap + 2 * pad
+    if width + mx > info.width or height + my > info.height:
+        raise ValueError("Annotation does not fit with the selected margins, label and padding.")
+    x = mx if style.corner.endswith("left") else info.width - mx - width
+    y = my if style.corner.startswith("top") else info.height - my - height
+
+    rgba = np.zeros((height, width, 4), dtype=np.uint8)
+    patch = QImage(rgba.data, width, height, width * 4, QImage.Format_RGBA8888)
+    with QPainter(patch) as painter:
+        if background and background.alpha():
+            painter.fillRect(0, 0, width, height, background)
+        painter.fillRect((width - bar.width_px) // 2, height - pad - thickness,
+                         bar.width_px, thickness, color)
+        if style.label:
+            path.translate((width - bounds.width()) / 2 - bounds.left(), pad - bounds.top())
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.fillPath(path, color)
+    rgba.flags.writeable = False
+    return Annotation(info, bar, x, y, rgba)
+
+
+def composite(image: Image, annotation: Annotation) -> Image:
+    """Blend straight alpha in integer sample space on a fresh native-depth copy."""
+    if image.info != annotation.info:
+        raise ImageError("The calibration belongs to a different image.")
+    pixels = image.pixels.copy()
+    region = pixels[annotation.region]
+    # uint32 covers 65535 * 255. Expanding 8-bit white by 257 gives 65535.
+    rgba = annotation.rgba.astype(np.uint32)
+    color, alpha = rgba[..., :3], rgba[..., 3:]
+    if pixels.ndim == 2:
+        color, alpha = color[..., 0], alpha[..., 0]
+    color *= np.iinfo(pixels.dtype).max // 255
+    region[:] = (color * alpha + region * (255 - alpha) + 127) // 255
+    pixels.flags.writeable = False
+    return replace(image, pixels=pixels)
+
+
+def _samples(canvas: QImage) -> np.ndarray:
+    """View tightly packed RGBA8888 pixels for the lifetime of the QImage."""
+    return np.frombuffer(canvas.bits(), np.uint8).reshape(canvas.height(), canvas.width(), 4)
+
+
+def save_overlay(annotation: Annotation, path: str | Path) -> Path:
+    """Publish a native-size transparent PNG after checking every decoded sample."""
+    target = Path(path).absolute()
+    if target.suffix.lower() != ".png":
+        raise ImageError("Choose a .png destination.")
+    info = annotation.info
+    with verified_output(info, target) as temporary:
+        canvas = QImage(info.width, info.height, QImage.Format_RGBA8888)
+        if canvas.isNull():
+            raise ImageError("Insufficient memory for a full-size RGBA overlay.")
+        canvas.fill(0)
+        _samples(canvas)[annotation.region] = annotation.rgba
+        if not canvas.save(temporary, "PNG"):
+            raise ImageError("Could not encode PNG overlay.")
+        check = QImage(temporary).convertToFormat(QImage.Format_RGBA8888)
+        if check.size() != canvas.size() or not np.array_equal(_samples(check), _samples(canvas)):
+            raise ImageError("PNG verification failed. Check memory and Qt image size limits.")
+    return target
+
+
+def export(image: Image, annotation: Annotation, folder: str | Path,
+           mode: Literal["tiff", "overlay", "both"] = "both") -> tuple[Path, ...]:
+    """Choose matching unused filenames and verify each output independently."""
+    if mode not in ("tiff", "overlay", "both"):
+        raise ValueError("Choose tiff, overlay or both.")
+    if image.info != annotation.info:
+        raise ImageError("The calibration belongs to a different image.")
+    base = image.info.path.stem
+    for number in count(1):
+        stem = base if number == 1 else f"{base}_{number}"
+        tiff = Path(folder) / f"{stem}_sb.tif"
+        png = Path(folder) / f"{stem}_overlay.png"
+        targets = {"both": (png, tiff), "tiff": (tiff,), "overlay": (png,)}[mode]
+        if not any(p.exists() or p.is_symlink() for p in targets):
+            break
+    results = []
+    try:
+        if png in targets:
+            results.append(save_overlay(annotation, png))
+        if tiff in targets:
+            results.append(save_tiff(composite(image, annotation), tiff))
+    except (OSError, ImageError, MemoryError) as exc:
+        # Keep any verified output if a subsequent independent export fails.
+        if results:
+            exc.add_note(f"Overlay already saved to {results[0]}")
+        raise
+    return tuple(results)

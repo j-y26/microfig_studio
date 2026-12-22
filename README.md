@@ -2,7 +2,8 @@
 
 An offline Python toolkit for preparing microscopy images. Step 1 provides
 TIFF inspection, read-only decoding and verified lossless copies. Step 2
-calculates horizontal scale bar geometry. Rendering and the GUI come later.
+calculates horizontal scale bar geometry. Step 3 renders a shared
+annotation for a native-depth TIFF and transparent PNG. The GUI comes later.
 
 ## Run the tests
 
@@ -76,10 +77,49 @@ print(bar.width_px, bar.effective_um)  # 308 pixels, 50.05 µm
   Otherwise the first candidate is used intact, without averaging.
 - Round to the nearest source pixel with exact halves rounded up. A zero
   raster width or a requested length beyond the image blocks calculation.
-  Review the effective length, especially for short bars. Margins and text
-  bounds will be checked at rendering time.
+  Review the effective length, especially for short bars. Rendering checks
+  margins, label outlines, padding and bar bounds together.
 - Profiles and decisions are in memory only. Calculations do not modify
   the original image, TIFF tags or the Step 1 copy writer.
+
+## Render and export
+
+Run `python examples/render_demo.py` after installing the project in the
+active virtual environment. Each run creates a new folder under `outputs/`
+with a synthetic original, annotated TIFF, transparent PNG and RGB preview.
+The 16 µm bar spans one horizontal ring interval (128 source pixels).
+
+For a supported image and the confirmed `manual` candidate above, use
+
+```python
+from PySide6.QtGui import QGuiApplication
+from microfig_studio.rendering import LABELED_WHITE, export, render
+
+# Keep one application alive for font processing in a headless script.
+app = QGuiApplication.instance() or QGuiApplication(["script", "-platform", "offscreen"])
+annotation = render(Calibration((manual,)), 50, "µm", LABELED_WHITE)
+png, tiff = export(image, annotation, "exports", mode="both")
+```
+
+- Choose `both`, `overlay` or `tiff`. Each returns a tuple of saved paths.
+  Names use `_overlay.png` and `_sb.tif`, with a shared number for collisions.
+  Each file is verified independently. If TIFF export fails, a successfully
+  saved overlay remains available.
+- The default is a white, unlabeled, bottom-right bar. Other presets include
+  `PUBLICATION_BLACK` and `LABELED_WHITE`. Labels show the requested length.
+  Font selection uses system fonts, so glyphs may vary by platform.
+- Set `Style(sizing="pt", panel_mm=50)` for publication points at the intended
+  panel width. The defaults use a 1 pt bar and 7 pt label. Alternatively
+  use `"px"` for source pixels or `"%"` for percentages of image width.
+  Thickness, margins, padding, gap and font size share this unit.
+  These settings never change the calculated bar length.
+- Colors use 8-bit RGBA tuples. Grayscale requires equal red, green and blue.
+  Opaque white maps to 65535 in 16-bit images and can change viewer auto-scaling.
+  Use annotated TIFFs for presentation. Retain originals for analysis.
+- Place the full PNG canvas at the original top-left pixel at 100% scale.
+  Transform the image and overlay together. PNG verification requires multiple
+  full-size buffers, each using four bytes per pixel. Qt decoding limits and
+  available memory can restrict very large exports.
 
 ## Compatibility
 

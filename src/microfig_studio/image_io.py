@@ -1,6 +1,7 @@
 """Read single-plane TIFFs and publish verified copies without replacing files."""
 
 import os
+from contextlib import contextmanager
 from pathlib import Path
 from struct import error as StructError
 from tempfile import NamedTemporaryFile
@@ -103,32 +104,43 @@ def load_image(path: str | Path) -> Image:
     return _read(Path(path).resolve(), decode=True)
 
 
-def save_tiff(image: Image, output_path: str | Path) -> Path:
-    """Write an uncompressed copy in a separate, existing output directory."""
-    info = image.info
-    target = Path(output_path)
+@contextmanager
+def verified_output(info: ImageInfo, target: Path):
+    """Publish only after the caller writes and verifies the temporary file."""
     folder = target.parent.resolve(strict=True)
     target = folder / target.name
-    if target.suffix.lower() not in (".tif", ".tiff"):
-        raise ImageError("Choose a .tif or .tiff destination.")
     if folder.is_relative_to(info.path.parent):
         raise ImageError("Choose a directory outside the source folder.")
     if target.exists() or target.is_symlink():
         raise FileExistsError(target)
+
+    # Close before reopening on Windows. Only the temporary file we created
+    # is cleaned up by the context manager, including after a failed write.
+    with NamedTemporaryFile(dir=folder, suffix=target.suffix, delete_on_close=False) as temp:
+        temp.close()
+        yield temp.name
+        # A hard link publishes the complete file atomically and refuses an
+        # existing name even if another process created it during verification.
+        os.link(temp.name, target)
+
+
+def save_tiff(image: Image, output_path: str | Path) -> Path:
+    """Write an uncompressed copy in a separate, existing output directory."""
+    info = image.info
+    target = Path(output_path).absolute()
+    if target.suffix.lower() not in (".tif", ".tiff"):
+        raise ImageError("Choose a .tif or .tiff destination.")
     shape = (info.height, info.width) + ((3,) if info.channels == 3 else ())
     if not info.supported or image.pixels.shape != shape or image.pixels.dtype != info.dtype:
         raise ImageError("Image layout or sample depth differs from the supported source.")
 
-    # Close before reopening on Windows. Only the temporary file we created
-    # is cleaned up by the context manager, including after a failed write.
-    with NamedTemporaryFile(dir=folder, suffix=".tif", delete_on_close=False) as temp:
-        temp.close()
+    with verified_output(info, target) as temporary:
         tif.imwrite(
-            temp.name, image.pixels, photometric=info.photometric,
+            temporary, image.pixels, photometric=info.photometric,
             resolution=info.resolution, resolutionunit=info.resolution_unit,
             iccprofile=image.icc_profile, metadata=None,
         )
-        check = load_image(temp.name)
+        check = load_image(temporary)
         if (check.pixels.dtype != image.pixels.dtype
                 or not np.array_equal(check.pixels, image.pixels)
                 or check.info.photometric != info.photometric
@@ -136,8 +148,4 @@ def save_tiff(image: Image, output_path: str | Path) -> Path:
                 or (info.resolution and check.info.resolution != info.resolution)
                 or check.icc_profile != image.icc_profile):
             raise ImageError("TIFF verification failed. No output published.")
-
-        # A hard link publishes the complete file atomically and refuses an
-        # existing name even if another process created it during verification.
-        os.link(temp.name, target)
     return target
