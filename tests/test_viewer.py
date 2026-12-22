@@ -130,3 +130,27 @@ def test_drop_and_rejected_open(window, paths, qt, monkeypatch):
     window.dropEvent(QDropEvent(QPointF(150, 120), *args))
     assert len(warnings) == 2
     assert window.image is previous
+
+
+def test_dark_image_boundary(window, paths, qt):
+    """Check all four edges in physical screen pixels, including HiDPI."""
+    source, _ = paths
+    tif.imwrite(source, np.zeros((80, 120), dtype="uint8"))
+    assert window.open_path(source)
+    view = window.viewer
+    qt.processEvents()
+    view.native()
+    view.origin = QPointF(20, 20)
+    screen = view.grab().toImage()
+    ratio = screen.devicePixelRatio()
+    start = round(20 * ratio)
+    for dx, dy in [(1, 0), (0, 1)]:
+        length = 120 if dx else 80
+
+        def color(offset):
+            return screen.pixelColor(start + 10 * dy + offset * dx,
+                                     start + 10 * dx + offset * dy).name()
+
+        assert color(-round(3 * ratio)) == color(length + round(3 * ratio)) == "#303236"
+        assert color(-1) == color(length) == "#62666c"
+        assert color(0) == color(length - 1) == "#000000"

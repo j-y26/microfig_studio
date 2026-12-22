@@ -122,7 +122,7 @@ class Viewer(QWidget):
 
     def paintEvent(self, event):
         with QPainter(self) as painter:
-            painter.fillRect(self.rect(), QColor("#080A0D"))
+            painter.fillRect(self.rect(), QColor("#303236"))
             if self.frame.isNull():
                 font = self.font()
                 font.setPixelSize(20)
@@ -137,6 +137,9 @@ class Viewer(QWidget):
                 return
             painter.setRenderHint(QPainter.SmoothPixmapTransform,
                                   self.fitting or self.scale * self.devicePixelRatioF() < 1)
-            painter.drawImage(QRectF(self.origin.x(), self.origin.y(),
-                                     self.frame.width() * self.scale,
-                                     self.frame.height() * self.scale), self.frame)
+            bounds = QRectF(self.origin.x(), self.origin.y(),
+                            self.frame.width() * self.scale, self.frame.height() * self.scale)
+            # Paint behind the opaque preview so the one-pixel rim stays outside
+            # the specimen at every zoom level and never enters an export.
+            painter.fillRect(bounds.adjusted(-1, -1, 1, 1), QColor("#62666C"))
+            painter.drawImage(bounds, self.frame)
