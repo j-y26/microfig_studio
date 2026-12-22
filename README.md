@@ -1,8 +1,8 @@
 # MicroFig Studio
 
 An offline Python toolkit for preparing microscopy images. Step 1 provides
-TIFF inspection, read-only decoding and verified lossless copies. There is
-no GUI or scale bar rendering yet.
+TIFF inspection, read-only decoding and verified lossless copies. Step 2
+calculates horizontal scale bar geometry. Rendering and the GUI come later.
 
 ## Run the tests
 
@@ -46,6 +46,40 @@ else:
 Inspection checks the layout without decoding samples. Loading may still
 raise `ImageError` for damaged data. Loaded arrays are read-only, with
 height and width first and RGB samples last.
+
+## Calculate a horizontal scale bar
+
+Use a confirmed spacing for the current acquisition. This synthetic example
+uses the supported `info` above and requires an image at least 308 pixels wide.
+
+```python
+from microfig_studio.calibration import Calibration, Candidate, Spacing
+
+manual = Candidate(info, Spacing(x=0.1625), source="Synthetic example")
+bar = Calibration((manual,)).horizontal_bar(50, "µm")
+print(bar.width_px, bar.effective_um)  # 308 pixels, 50.05 µm
+```
+
+- Spacing uses µm per pixel. Use `convert_length(value, unit)` to normalize
+  nm, µm or mm. A missing Y remains unknown. Horizontal bars use only X.
+- For a known physical field use `Spacing.from_field(info, width, height, unit)`.
+  For a verified fixed setup use `CalibrationProfile.for_image` on a profile
+  instance and explicitly confirm the image history.
+- `unchanged` checks any reference dimensions. An unresampled `crop` retains
+  spacing. A full-field `resize` scales each axis by reference/current pixels.
+  For `crop_resize`, supply the pre-resize crop size as (width, height).
+  Magnification, zoom and dimensions alone never establish spacing.
+- Supply confirmed candidates for one image in preferred order. A spread
+  greater than 1% of the largest known value on either axis flags a conflict.
+  This provisional tolerance compares all sources. Resolve conflicts with
+  `Calibration((manual, other), selected=1)` to choose the second candidate.
+  Otherwise the first candidate is used intact, without averaging.
+- Round to the nearest source pixel with exact halves rounded up. A zero
+  raster width or a requested length beyond the image blocks calculation.
+  Review the effective length, especially for short bars. Margins and text
+  bounds will be checked at rendering time.
+- Profiles and decisions are in memory only. Calculations do not modify
+  the original image, TIFF tags or the Step 1 copy writer.
 
 ## Compatibility
 
