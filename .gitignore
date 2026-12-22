@@ -1,0 +1,24 @@
+.venv/
+__pycache__/
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+.DS_Store
+.vscode/
+.idea/
+
+# Local instructions, design notes and experimental images stay private.
+AGENTS.md
+*plan*.md
+internal/
+[Dd]ata/
+outputs/
+*.[Tt][Ii][Ff]
+*.[Tt][Ii][Ff][Ff]
+*.[Pp][Nn][Gg]
+*.[Jj][Pp][Gg]
+*.[Jj][Pp][Ee][Gg]
+*.nd2
+*.lif
+*.czi
