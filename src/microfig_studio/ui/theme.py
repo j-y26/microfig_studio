@@ -22,13 +22,19 @@ QLabel#muted { color: #a2aebb; }
 #footer QLabel, #footer QPushButton { font-size: 13px; }
 QLabel#warning { color: #f1be75; }
 QPushButton#tab { padding: 3px; }
-QPushButton#tab:checked { background: transparent; border-radius: 0; color: #73e3cc; font-weight: bold; border-bottom: 2px solid #73e3cc; }
+QPushButton#tab:checked { background: transparent; border-radius: 0; color: #73e3cc; border-bottom: 2px solid #73e3cc; }
 QFrame#rule { background: #30363e; }
 QPushButton { color: #e9eef3; border: 1px solid transparent; padding: 6px; border-radius: 6px; }
 QPushButton:hover { background: #29313b; }
 QPushButton:checked { background: #203d3e; color: #73e3cc; }
 QPushButton:focus { border-color: #73e3cc; }
 QPushButton:disabled { color: #798492; }
+QPushButton#action { background: #22272f; border-color: #30363e; padding: 6px 12px; }
+QPushButton#action:hover { background: #29313b; border-color: #465362; }
+QPushButton#action:focus { border-color: #73e3cc; }
+QPushButton#disclosure { text-align: left; padding: 6px 0; color: #a2aebb; }
+QPushButton#disclosure:hover { background: transparent; color: #e9eef3; }
+QPushButton#disclosure:checked { background: transparent; color: #e9eef3; }
 QPushButton#export:enabled { background: #73e3cc; color: #101c1b; font-weight: bold; padding-right: 22px; }
 QPushButton#export:hover:enabled { background: #93efdd; }
 QPushButton#export::menu-indicator { subcontrol-position: right center; right: 7px; }
@@ -40,7 +46,8 @@ QCheckBox::indicator { width: 15px; height: 15px; border: 1px solid #627589; bor
 QCheckBox::indicator:checked { background: #73e3cc; border: 3px solid #31534f; width: 11px; height: 11px; }
 QLineEdit:focus, QComboBox:focus { border-color: #73e3cc; }
 QDoubleSpinBox:disabled { color: #798492; }
-QLineEdit, QComboBox, QDoubleSpinBox, QSpinBox { background: #101317; padding: 4px; border: 1px solid #30363e; }
+QLineEdit, QComboBox, QDoubleSpinBox, QSpinBox { background: #101317; padding: 4px 6px; border: 1px solid #30363e; border-radius: 5px; }
+QDoubleSpinBox:focus, QSpinBox:focus { border-color: #73e3cc; }
 QToolTip { color: #e9eef3; background: #22272f; border: 1px solid #30363e; }
 """
 

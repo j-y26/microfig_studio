@@ -191,3 +191,23 @@ def test_calibration_and_appearance_are_independent(window, editor):
     assert not window.export_button.isEnabled()
     window.bar_tab.click()
     assert editor.calibrate.isVisible() and editor.style_settings() == style
+
+
+def test_unit_text_footer_and_preset_panel(window, editor):
+    window.calibration.x.setText("0.2")
+    editor.length.setText("16.5")
+    editor.units.setCurrentText("nm")
+    assert editor.length.text() == "16500"
+    assert window.status.text().endswith("16500 nm  ·  83 px")
+    editor.units.setCurrentText("mm")
+    assert editor.length.text() == "0.0165"
+    editor.units.setCurrentText("µm")
+    assert editor.length.text() == "16.5"
+    editor.length.clear()
+    editor.units.setCurrentText("nm")
+    assert editor.length.placeholderText() == "Auto · 20000"
+    editor.sizes["panel_mm"].setValue(80)
+    for index in range(3):
+        editor.preset.setCurrentIndex(index)
+        assert editor.sizes["panel_mm"].value() == 80
+        assert editor.style_settings().panel_mm == 80

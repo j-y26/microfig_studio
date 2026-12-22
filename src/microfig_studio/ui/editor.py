@@ -5,13 +5,13 @@ from math import floor, isfinite, log10
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QFontDatabase, QIcon, QPixmap
 from PySide6.QtWidgets import (
-    QCheckBox, QColorDialog, QComboBox, QDoubleSpinBox, QFormLayout, QHBoxLayout,
-    QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget,
+    QAbstractSpinBox, QCheckBox, QColorDialog, QComboBox, QDoubleSpinBox, QFormLayout,
+    QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget,
 )
 
 from ..calibration import Calibration, Candidate, Spacing, convert_length
 from ..rendering import (
-    CORNERS, LABELED_WHITE, PUBLICATION_BLACK, PUBLICATION_WHITE, Style, render,
+    CORNERS, LABELED_WHITE, PUBLICATION_BLACK, PUBLICATION_WHITE, Style, format_length, render,
 )
 
 
@@ -71,7 +71,7 @@ class CalibrationEditor(QWidget):
         self.message = QLabel()
         self.message.setWordWrap(True)
         layout.addWidget(self.message)
-        self.next_button = QPushButton("Edit scale bar  →")
+        self.next_button = QPushButton("Edit scale bar  →", objectName="action")
         layout.addWidget(self.next_button)
         self.x.textChanged.connect(self.validate)
         self.y.textChanged.connect(self.validate)
@@ -114,7 +114,7 @@ class ScaleBarEditor(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(14)
-        self.calibrate = QPushButton("Set calibration  →")
+        self.calibrate = QPushButton("Set calibration  →", objectName="action")
         layout.addWidget(self.calibrate)
         self.visible_bar = QCheckBox("Show scale bar")
         self.visible_bar.setChecked(True)
@@ -145,13 +145,13 @@ class ScaleBarEditor(QWidget):
         layout.addLayout(style)
         layout.addWidget(self.label)
 
-        advanced = QPushButton("Advanced  ▸")
+        advanced = QPushButton("Advanced ▸", objectName="disclosure")
         advanced.setCheckable(True)
         layout.addWidget(advanced)
         self.options = QWidget()
         self.options.hide()
         advanced.toggled.connect(self.options.setVisible)
-        advanced.toggled.connect(lambda on: advanced.setText("Advanced  ▾" if on else "Advanced  ▸"))
+        advanced.toggled.connect(lambda on: advanced.setText("Advanced ▾" if on else "Advanced ▸"))
         layout.addWidget(self.options)
         form = QFormLayout(self.options)
         form.setContentsMargins(0, 0, 0, 0)
@@ -163,6 +163,7 @@ class ScaleBarEditor(QWidget):
                            ("margin_x", "X margin"), ("margin_y", "Y margin"),
                            ("font_size", "Font size"), ("gap", "Label gap"), ("padding", "Padding")]:
             spin = QDoubleSpinBox()
+            spin.setButtonSymbols(QAbstractSpinBox.NoButtons)
             spin.setRange(0, 100000)
             spin.setSingleStep(0.25)
             spin.setValue(getattr(Style(), key))
@@ -216,7 +217,7 @@ class ScaleBarEditor(QWidget):
             except ValueError:
                 self.refresh()
                 return
-            self.length.setText(str(value))
+            self.length.setText(format_length(value))
         self.refresh()
 
     def set_color(self, button, rgba):
@@ -239,6 +240,7 @@ class ScaleBarEditor(QWidget):
         if index == 3:
             return
         # Apply the controls as one change so intermediate sizes cannot render.
+        # Panel width describes the figure layout, so presets keep it.
         self.applying_preset = True
         preset = (PUBLICATION_WHITE, PUBLICATION_BLACK, LABELED_WHITE)[index]
         self.set_color(self.color, preset.color)
@@ -250,7 +252,8 @@ class ScaleBarEditor(QWidget):
         self.sizing.setCurrentText(preset.sizing)
         self.corner.setCurrentIndex(CORNERS.index(preset.corner))
         for key, spin in self.sizes.items():
-            spin.setValue(getattr(preset, key))
+            if key != "panel_mm":
+                spin.setValue(getattr(preset, key))
         self.applying_preset = False
         self.refresh()
 
@@ -294,7 +297,7 @@ class ScaleBarEditor(QWidget):
                 length = number(self.length.text(), "length")
             else:
                 length = convert_length(suggested_length(self.spacing.x * self.info.width), "µm", self.unit)
-                self.length.setPlaceholderText(f"Auto · {length:g}")
+                self.length.setPlaceholderText(f"Auto · {format_length(length)}")
             self.annotation = render(calibration, length, self.unit, self.style_settings())
             bar = self.annotation.geometry
             message = f"{bar.width_px} px  ·  {bar.effective_um:.7g} µm rendered"

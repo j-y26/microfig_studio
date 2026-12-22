@@ -69,6 +69,12 @@ class Annotation:
         return slice(self.y, self.y + height), slice(self.x, self.x + width)
 
 
+def format_length(value: float) -> str:
+    """Write a length in plain decimal notation without trailing zeros."""
+    number = format(Decimal(str(value)), "f")
+    return number.rstrip("0").rstrip(".") if "." in number else number
+
+
 def _color(value: RGBA, channels: int) -> QColor:
     if len(value) != 4 or any(type(c) is not int or not 0 <= c <= 255 for c in value):
         raise ValueError("Provide four integer RGBA components from 0 to 255.")
@@ -113,11 +119,8 @@ def render(calibration: Calibration, length: float, unit: str = "µm",
         font = QFont(style.font_family)
         font.setPixelSize(size)
         font.setBold(style.bold)
-        number = format(Decimal(str(length)), "f")
-        if "." in number:
-            number = number.rstrip("0").rstrip(".")
         symbol = "µm" if unit in ("um", "μm") else unit
-        path.addText(0, 0, font, f"{number} {symbol}")
+        path.addText(0, 0, font, f"{format_length(length)} {symbol}")
         bounds = path.boundingRect()
         if bounds.isEmpty():
             raise ImageError("The selected font produced no label.")

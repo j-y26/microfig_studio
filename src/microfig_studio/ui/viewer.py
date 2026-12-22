@@ -8,6 +8,15 @@ from PySide6.QtWidgets import QWidget
 from ..models import Image
 
 
+def intensity_limits(image: Image) -> tuple[int, int]:
+    """Span the observed samples with one range for all channels."""
+    low, high = int(image.pixels.min()), int(image.pixels.max())
+    if low == high:
+        # A uniform image still needs a valid, non-empty display range.
+        return (low - 1, high) if high == 65535 else (low, high + 1)
+    return low, high
+
+
 def preview(image: Image, limits: tuple[int, int] = (0, 65535)) -> QImage:
     """Make a Qt-owned preview. Never stretch channels independently."""
     pixels = image.pixels

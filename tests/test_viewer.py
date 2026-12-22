@@ -36,11 +36,16 @@ def test_range_is_preview_only(window, paths, monkeypatch):
     assert window.open_path(source)
     view = window.viewer
     view.native()
-    assert view.frame.pixelColor(63, 63).red() == 16
+    # 16-bit images open fitted to the observed range, and the footer says so.
+    assert view.frame.pixelColor(63, 63).red() == 255
+    assert "Preview 0–4095" in window.status.text()
+    assert (window.low.value(), window.high.value()) == (0, 4095)
     window.range_button.click()
+    window.display(0, 65535)
+    assert view.frame.pixelColor(63, 63).red() == 16
+    assert "Preview" not in window.status.text()
     window.fit_intensity()
     assert view.frame.pixelColor(63, 63).red() == 255
-    assert "4095" in window.status.text()
     window.display(1000, 2000)
     assert view.frame.pixelColor(0, 0).red() == 0
     assert view.frame.pixelColor(28, 23).red() == 128
@@ -52,9 +57,22 @@ def test_range_is_preview_only(window, paths, monkeypatch):
     assert warnings and window.low.value() == 1000
     np.testing.assert_array_equal(window.image.pixels, samples, strict=True)
     assert original == source.read_bytes()
+    window.display(0, 65535)
     window.open_path(source)
-    assert "Preview" not in window.status.text()
-    assert view.frame.pixelColor(63, 63).red() == 16
+    assert "Preview 0–4095" in window.status.text()
+    assert view.frame.pixelColor(63, 63).red() == 255
+
+
+@pytest.mark.parametrize("value", [0, 700, 65535])
+def test_uniform_image_fits_without_warning(window, paths, monkeypatch, value):
+    source, _ = paths
+    tif.imwrite(source, np.full((16, 16), value, dtype="uint16"))
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args))
+    assert window.open_path(source)
+    window.fit_intensity()
+    low, high = window.low.value(), window.high.value()
+    assert not warnings and 0 <= low < high <= 65535 and low <= value <= high
 
 
 def test_zoom_pan_and_focus(window, paths, qt):

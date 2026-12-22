@@ -52,10 +52,11 @@ view only after successful decoding. No edits are written to the source.
 | I | Toggle the right inspector |
 | Tab | Toggle focus mode while the canvas has focus. Navigate fields in the inspector. |
 
-The 16-bit preview starts at 0–65535. Expand **Display range** to fit the
-observed range or enter limits. RGB uses the same limits across channels.
-The footer shows any adjusted range. Changes affect the 8-bit screen
-preview only and reset on open. The viewer uses full-image buffers, so
+A 16-bit preview opens fitted to the image's observed intensity range, so
+12- and 14-bit acquisitions are visible at once. Expand **Display range** to
+show the full 0–65535 range or enter limits. RGB uses the same limits across
+channels. The footer shows any range other than 0–65535. Changes affect the
+8-bit screen preview only and reset to the fitted range on open. The viewer uses full-image buffers, so
 loading large TIFFs can temporarily pause the interface.
 
 ## Edit and export a scale bar

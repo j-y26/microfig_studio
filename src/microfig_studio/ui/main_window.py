@@ -6,14 +6,16 @@ from PySide6.QtCore import Qt, QSize, QThread
 from PySide6.QtGui import QIcon, QShortcut
 from PySide6.QtWidgets import (
     QButtonGroup, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel,
-    QMainWindow, QMenu, QMessageBox, QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget,
+    QAbstractSpinBox, QMainWindow, QMenu, QMessageBox, QPushButton, QScrollArea, QSpinBox,
+    QVBoxLayout, QWidget,
 )
 
+from ..calibration import convert_length
 from ..image_io import load_image
-from ..rendering import export
+from ..rendering import export, format_length
 from .editor import CalibrationEditor, ScaleBarEditor
 from .theme import STYLE, icon
-from .viewer import Viewer, preview
+from .viewer import Viewer, intensity_limits, preview
 
 
 def label(text="", role="muted"):
@@ -22,8 +24,10 @@ def label(text="", role="muted"):
     return result
 
 
-def button(text, tip, action=None, symbol=None):
+def button(text, tip, action=None, symbol=None, role=None):
     result = QPushButton(text)
+    if role:
+        result.setObjectName(role)
     result.setToolTip(tip)
     result.setAccessibleName(tip)
     if symbol:
@@ -224,7 +228,7 @@ class MainWindow(QMainWindow):
         self.spacing_text = label("No verified pixel spacing.")
         self.spacing_text.setWordWrap(True)
         fields.addWidget(self.spacing_text)
-        self.range_button = button("Display range ▸", "Preview only")
+        self.range_button = button("Display range ▸", "Preview only", role="disclosure")
         self.range_button.setCheckable(True)
         fields.addWidget(self.range_button)
         self.range_panel = QWidget()
@@ -233,20 +237,21 @@ class MainWindow(QMainWindow):
         self.low, self.high = QSpinBox(), QSpinBox()
         for title, spin in [("Minimum", self.low), ("Maximum", self.high)]:
             spin.setRange(0, 65535)
+            spin.setButtonSymbols(QAbstractSpinBox.NoButtons)
             form.addRow(title, spin)
-        form.addRow(button("Full range", "Reset preview", lambda: self.display(0, 65535)),
-                    button("Fit intensity", "Use one range for all channels", self.fit_intensity))
+        form.addRow(button("Full range", "Show 0–65535", lambda: self.display(0, 65535), role="action"),
+                    button("Fit intensity", "Use one range for all channels", self.fit_intensity,
+                           role="action"))
         form.addRow(button("Apply to preview", "Source intensities stay unchanged",
-                           lambda: self.display(self.low.value(), self.high.value())))
+                           lambda: self.display(self.low.value(), self.high.value()), role="action"))
         fields.addWidget(self.range_panel)
         self.details = label()
-        details_button = button("TIFF details ▸", "Show TIFF properties")
+        details_button = button("TIFF details ▸", "Show TIFF properties", role="disclosure")
         details_button.setCheckable(True)
         fields.addWidget(details_button)
         fields.addWidget(self.details)
         for toggle, content in [(details_button, self.details), (self.range_button, self.range_panel)]:
             content.hide()
-            toggle.setStyleSheet("text-align: left;")
             toggle.toggled.connect(content.setVisible)
             toggle.toggled.connect(lambda opened, btn=toggle:
                                    btn.setText(btn.text()[:-1] + ("▾" if opened else "▸")))
@@ -297,7 +302,9 @@ class MainWindow(QMainWindow):
             detail = f"X  {spacing.x} µm/px\nY  {y}"
             status = "Bar hidden" if not self.editor.visible_bar.isChecked() else "Check scale bar"
         if patch:
-            status = f"{patch.geometry.requested_um:g} µm  ·  {patch.geometry.width_px} px"
+            unit = self.editor.unit
+            length = format_length(convert_length(patch.geometry.requested_um, "µm", unit))
+            status = f"{length} {unit}  ·  {patch.geometry.width_px} px"
         self.spacing_text.setText(detail)
         self.status.setText(self.preview_note + status)
         self.status.setStyleSheet("color: #73e3cc;" if patch else "")
@@ -362,7 +369,9 @@ class MainWindow(QMainWindow):
             if Path(path).suffix.lower() not in (".tif", ".tiff"):
                 raise ValueError("Choose a .tif or .tiff image.")
             image = load_image(path)
-            frame = preview(image)
+            # Fit 16-bit data so 12- or 14-bit acquisitions are visible at once.
+            limits = intensity_limits(image) if image.info.bits_per_sample == 16 else (0, 65535)
+            frame = preview(image, limits)
         except (OSError, ValueError, MemoryError) as error:
             QMessageBox.warning(self, "Cannot open TIFF", str(error) or "Insufficient memory.")
             return False
@@ -378,7 +387,7 @@ class MainWindow(QMainWindow):
         self.bar_tool.setEnabled(True)
         self.calibration_tab.setEnabled(True)
         self.bar_tab.setEnabled(True)
-        self.preview_note = ""
+        self.preview_note = self.range_note(*limits) if info.bits_per_sample == 16 else ""
         self.editor.reset_image(info)
         self.calibration.reset_image()
         self.properties.setVisible(self.info_tab.isChecked())
@@ -394,14 +403,17 @@ class MainWindow(QMainWindow):
         self.inspector.verticalScrollBar().setValue(0)
         self.range_button.setChecked(False)
         self.range_button.setVisible(info.bits_per_sample == 16)
-        self.low.setValue(0)
-        self.high.setValue(65535)
+        self.low.setValue(limits[0])
+        self.high.setValue(limits[1])
         self.viewer.setFocus()
         return True
 
     def fit_intensity(self):
-        samples = self.image.pixels
-        self.display(int(samples.min()), int(samples.max()))
+        self.display(*intensity_limits(self.image))
+
+    @staticmethod
+    def range_note(low, high):
+        return "" if (low, high) == (0, 65535) else f"Preview {low}–{high}   ·   "
 
     def display(self, low, high):
         try:
@@ -414,7 +426,7 @@ class MainWindow(QMainWindow):
         self.viewer.update()
         self.low.setValue(low)
         self.high.setValue(high)
-        self.preview_note = "" if (low, high) == (0, 65535) else f"Preview {low}–{high}   ·   "
+        self.preview_note = self.range_note(low, high)
         self.update_annotation()
 
     def dragEnterEvent(self, event):
