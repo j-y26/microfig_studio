@@ -24,6 +24,12 @@ def suggested_length(field_um: float) -> float:
     return min((float(f"{n}e{power}") for n in (1, 2, 5, 10)), key=lambda v: abs(v - target))
 
 
+# Style dimensions that follow the selected size unit. Panel width is always mm.
+LENGTHS = ("thickness", "margin_x", "margin_y", "font_size", "gap", "padding")
+# Decimals and keyboard step for each size unit.
+PRECISION = {"pt": (2, 0.25), "px": (2, 1), "%": (3, 0.1)}
+
+
 def choices(items):
     combo = QComboBox()
     combo.addItems(items)
@@ -110,7 +116,8 @@ class ScaleBarEditor(QWidget):
         self.spacing = None
         self.annotation = None
         self.unit = "µm"
-        self.applying_preset = False
+        self.size_unit = "pt"
+        self.updating = False
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(14)
@@ -153,22 +160,25 @@ class ScaleBarEditor(QWidget):
         advanced.toggled.connect(self.options.setVisible)
         advanced.toggled.connect(lambda on: advanced.setText("Advanced ▾" if on else "Advanced ▸"))
         layout.addWidget(self.options)
-        form = QFormLayout(self.options)
+        self.form = form = QFormLayout(self.options)
         form.setContentsMargins(0, 0, 0, 0)
         self.sizing = choices(["pt", "px", "%"])
         self.sizing.setToolTip("Points at panel width, source pixels, or percent of image width")
         form.addRow("Size units", self.sizing)
         self.sizes = {}
-        for key, title in [("panel_mm", "Panel (mm)"), ("thickness", "Thickness"),
+        for key, title in [("panel_mm", "Panel width"), ("thickness", "Thickness"),
                            ("margin_x", "X margin"), ("margin_y", "Y margin"),
                            ("font_size", "Font size"), ("gap", "Label gap"), ("padding", "Padding")]:
             spin = QDoubleSpinBox()
             spin.setButtonSymbols(QAbstractSpinBox.NoButtons)
             spin.setRange(0, 100000)
-            spin.setSingleStep(0.25)
             spin.setValue(getattr(Style(), key))
             self.sizes[key] = spin
             form.addRow(title, spin)
+        self.sizes["panel_mm"].setRange(1, 10000)
+        self.sizes["panel_mm"].setSuffix(" mm")
+        self.sizes["panel_mm"].setToolTip("Printed width of this image panel, used by pt sizes")
+        self.show_size_unit("pt")
         self.family = choices(["System default", *QFontDatabase.families()])
         self.family.setMinimumContentsLength(8)
         self.family.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
@@ -191,7 +201,8 @@ class ScaleBarEditor(QWidget):
         self.back_color.clicked.connect(lambda: self.choose_color(self.back_color))
         for control in (self.label, self.bold, self.backdrop):
             control.toggled.connect(self.custom)
-        for combo in (self.sizing, self.corner, self.family):
+        self.sizing.currentTextChanged.connect(self.change_sizing)
+        for combo in (self.corner, self.family):
             combo.currentIndexChanged.connect(self.custom)
         for spin in self.sizes.values():
             spin.valueChanged.connect(self.custom)
@@ -220,6 +231,35 @@ class ScaleBarEditor(QWidget):
             self.length.setText(format_length(value))
         self.refresh()
 
+    def px_per_unit(self, unit):
+        return Style(sizing=unit, panel_mm=self.sizes["panel_mm"].value()).scale(self.info.width)
+
+    def show_size_unit(self, unit):
+        decimals, step = PRECISION[unit]
+        for key in LENGTHS:
+            self.sizes[key].setDecimals(decimals)
+            self.sizes[key].setSingleStep(step)
+            self.sizes[key].setSuffix(f" {unit}")
+        self.form.setRowVisible(self.sizes["panel_mm"], unit == "pt")
+
+    def set_sizes(self, values, unit):
+        """Show dimensions given in one unit, converted to the selected size unit."""
+        factor = 1
+        if self.info is not None and unit != self.size_unit:
+            factor = self.px_per_unit(unit) / self.px_per_unit(self.size_unit)
+        for key, value in values.items():
+            self.sizes[key].setValue(value * factor)
+
+    def change_sizing(self, unit):
+        # Convert rather than reinterpret, so the rendered bar keeps its size.
+        values = {key: self.sizes[key].value() for key in LENGTHS}
+        previous, self.size_unit = self.size_unit, unit
+        self.updating = True
+        self.show_size_unit(unit)
+        self.set_sizes(values, previous)
+        self.updating = False
+        self.refresh()
+
     def set_color(self, button, rgba):
         color = QColor(*rgba)
         button.setProperty("ink", color)
@@ -240,8 +280,9 @@ class ScaleBarEditor(QWidget):
         if index == 3:
             return
         # Apply the controls as one change so intermediate sizes cannot render.
-        # Panel width describes the figure layout, so presets keep it.
-        self.applying_preset = True
+        # Panel width and size unit describe the figure layout, so presets keep
+        # them and convert their own dimensions into the selected unit.
+        self.updating = True
         preset = (PUBLICATION_WHITE, PUBLICATION_BLACK, LABELED_WHITE)[index]
         self.set_color(self.color, preset.color)
         self.set_color(self.back_color, (0, 0, 0, 160))
@@ -249,16 +290,13 @@ class ScaleBarEditor(QWidget):
         self.label.setChecked(preset.label)
         self.bold.setChecked(preset.bold)
         self.backdrop.setChecked(False)
-        self.sizing.setCurrentText(preset.sizing)
         self.corner.setCurrentIndex(CORNERS.index(preset.corner))
-        for key, spin in self.sizes.items():
-            if key != "panel_mm":
-                spin.setValue(getattr(preset, key))
-        self.applying_preset = False
+        self.set_sizes({key: getattr(preset, key) for key in LENGTHS}, preset.sizing)
+        self.updating = False
         self.refresh()
 
     def custom(self):
-        if self.applying_preset:
+        if self.updating:
             return
         self.preset.setCurrentText("Custom")
         self.refresh()
@@ -276,7 +314,6 @@ class ScaleBarEditor(QWidget):
     def refresh(self):
         if self.info is None:
             return
-        self.sizes["panel_mm"].setEnabled(self.sizing.currentText() == "pt")
         for widget in (self.sizes["font_size"], self.sizes["gap"], self.bold, self.family):
             widget.setEnabled(self.label.isChecked())
         for widget in (self.sizes["padding"], self.back_color):

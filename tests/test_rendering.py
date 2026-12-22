@@ -163,3 +163,29 @@ def test_invisible_elements_do_not_change_geometry(paths, gradient):
     default = render(cal, 2)
     assert result.region == default.region
     assert np.array_equal(result.rgba, default.rgba)
+
+
+@pytest.mark.parametrize("corner", CORNERS)
+def test_bar_stays_on_margin_under_wide_label(qt, paths, corner):
+    source, _ = paths
+    tif.imwrite(source, np.zeros((200, 400), dtype="u1"))
+    image = load_image(source)
+    style = Style(sizing="px", label=True, font_size=40, margin_x=7, margin_y=5, corner=corner)
+    patch = render(calibration(image), 2, style=style)
+    assert patch.rgba.shape[1] > patch.geometry.width_px
+    # The bottom row holds only the 10 px bar, flush with the corner margin.
+    bar = np.nonzero(patch.rgba[-1, :, 3])[0] + patch.x
+    assert len(bar) == 10
+    assert bar[0] == 7 if corner.endswith("left") else bar[-1] == 400 - 7 - 1
+    ink = np.nonzero(patch.rgba[..., 3].any(0))[0] + patch.x
+    assert ink[0] >= 7 and ink[-1] <= 400 - 7 - 1
+
+
+def test_label_height_does_not_depend_on_unit(qt, paths):
+    source, _ = paths
+    tif.imwrite(source, np.zeros((200, 400), dtype="u1"))
+    image = load_image(source)
+    style = Style(sizing="px", label=True, font_size=40, gap=4)
+    heights = {render(calibration(image), length, unit, style).rgba.shape[0]
+               for length, unit in [(10, "µm"), (10000, "nm"), (0.01, "mm")]}
+    assert len(heights) == 1

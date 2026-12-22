@@ -70,8 +70,9 @@ loading large TIFFs can temporarily pause the interface.
    nearest 17.5% of the field width. Review the actual raster length in µm.
 4. Select a preset, corner, color and optional label. **Advanced** controls
    thickness, margins, font and background. Size units apply to all numeric
-   style dimensions except panel width, which is always in mm. Changing size
-   units reinterprets the values. It leaves physical bar length unchanged.
+   style dimensions except panel width, which is always in mm and only applies
+   to pt. Changing size units converts the values, so the bar looks the same.
+   Presets keep the selected size unit and panel width.
 5. Toggle **Show scale bar** to compare with the original. A hidden or invalid
    bar disables export. Grayscale images require achromatic colors.
 6. Choose **Export** and a separate existing output directory. The worker
@@ -163,6 +164,8 @@ png, tiff = export(image, annotation, "exports", mode="both")
   saved overlay remains available.
 - The default is a white, unlabeled, bottom-right bar. Other presets include
   `PUBLICATION_BLACK` and `LABELED_WHITE`. Labels show the requested length.
+  The bar keeps its corner margin. A label is centred over the bar, moving
+  inward when it is wider. Labels sit at the same height for nm, µm and mm.
   Font selection uses system fonts, so glyphs may vary by platform.
 - Set `Style(sizing="pt", panel_mm=50)` for publication points at the intended
   panel width. The defaults use a 1 pt bar and 7 pt label. Alternatively

@@ -88,6 +88,8 @@ def test_style_and_placement(editor, window, monkeypatch):
     editor.preset.setCurrentIndex(2)
     assert editor.label.isChecked()
     editor.sizing.setCurrentText("px")
+    editor.sizes["margin_x"].setValue(3)
+    editor.sizes["margin_y"].setValue(3)
     editor.backdrop.click()
     editor.bold.click()
     for index, corner in enumerate(CORNERS):
@@ -126,7 +128,8 @@ def test_export_matches_preview(window, editor, paths, qt, monkeypatch, mode):
     window.fit_intensity()
     window.calibration.x.setText("0.2")
     editor.sizing.setCurrentText("px")
-    editor.sizes["thickness"].setValue(4)
+    for key, value in [("thickness", 4), ("margin_x", 3), ("margin_y", 3)]:
+        editor.sizes[key].setValue(value)
     patch = editor.annotation
     window.viewer.native()
     window.viewer.origin = QPointF(10, 10)
@@ -211,3 +214,24 @@ def test_unit_text_footer_and_preset_panel(window, editor):
         editor.preset.setCurrentIndex(index)
         assert editor.sizes["panel_mm"].value() == 80
         assert editor.style_settings().panel_mm == 80
+
+
+def test_size_units_convert_without_changing_the_bar(window, editor):
+    window.calibration.x.setText("0.2")
+    editor.sizes["panel_mm"].setValue(40)
+    editor.preset.setCurrentIndex(2)
+    before = editor.annotation
+    panel_row = editor.sizes["panel_mm"]
+    for unit in ["px", "%", "pt", "%", "px"]:
+        editor.sizing.setCurrentText(unit)
+        assert editor.preset.currentText() == "Labeled white"
+        assert editor.sizes["thickness"].suffix() == f" {unit}"
+        assert editor.form.isRowVisible(panel_row) == (unit == "pt")
+        after = editor.annotation
+        assert (after.x, after.y) == (before.x, before.y)
+        np.testing.assert_array_equal(after.rgba, before.rgba)
+    # On a 512 px image at 40 mm, 1 pt is 512 * 25.4 / (72 * 40) ≈ 4.52 px.
+    assert editor.sizes["thickness"].value() == pytest.approx(4.52)
+    editor.preset.setCurrentIndex(1)
+    assert editor.sizing.currentText() == "px"
+    assert editor.annotation.rgba.shape[0] == 5

@@ -8,7 +8,9 @@ from pathlib import Path
 from typing import Literal
 
 import numpy as np
-from PySide6.QtGui import QColor, QFont, QGuiApplication, QImage, QPainter, QPainterPath
+from PySide6.QtGui import (
+    QColor, QFont, QFontMetricsF, QGuiApplication, QImage, QPainter, QPainterPath,
+)
 
 from .calibration import BarGeometry, Calibration
 from .image_io import ImageError, save_tiff, verified_output
@@ -106,8 +108,8 @@ def render(calibration: Calibration, length: float, unit: str = "µm",
     background = _color(style.background, info.channels) if style.background is not None else None
     pad = px(style.padding) if background and background.alpha() else 0
 
-    # Position the actual glyph outlines, including the descender of µ.
-    # A hidden label reserves no gap or text space.
+    # Use the glyph tops but the font's descent, so labels in nm, µm and mm
+    # sit at the same height. A hidden label reserves no gap or text space.
     path = QPainterPath()
     text_width = text_height = gap = 0
     if style.label:
@@ -124,7 +126,8 @@ def render(calibration: Calibration, length: float, unit: str = "µm",
         bounds = path.boundingRect()
         if bounds.isEmpty():
             raise ImageError("The selected font produced no label.")
-        text_width, text_height = ceil(bounds.width()), ceil(bounds.height())
+        bottom = max(bounds.bottom(), QFontMetricsF(font).descent())
+        text_width, text_height = ceil(bounds.width()), ceil(bottom - bounds.top())
         gap = px(style.gap)
 
     width = max(bar.width_px, text_width) + 2 * pad
@@ -134,15 +137,21 @@ def render(calibration: Calibration, length: float, unit: str = "µm",
     x = mx if style.corner.endswith("left") else info.width - mx - width
     y = my if style.corner.startswith("top") else info.height - my - height
 
+    # Keep the bar on the corner margin. Centre the label over the bar, but
+    # shift it inward rather than past the margin when it is wider.
+    inner = width - 2 * pad
+    bar_x = 0 if style.corner.endswith("left") else inner - bar.width_px
+
     rgba = np.zeros((height, width, 4), dtype=np.uint8)
     patch = QImage(rgba.data, width, height, width * 4, QImage.Format_RGBA8888)
     with QPainter(patch) as painter:
         if background and background.alpha():
             painter.fillRect(0, 0, width, height, background)
-        painter.fillRect((width - bar.width_px) // 2, height - pad - thickness,
-                         bar.width_px, thickness, color)
+        painter.fillRect(pad + bar_x, height - pad - thickness, bar.width_px, thickness, color)
         if style.label:
-            path.translate((width - bounds.width()) / 2 - bounds.left(), pad - bounds.top())
+            left = bar_x + (bar.width_px - bounds.width()) / 2
+            left = min(max(left, 0), inner - bounds.width())
+            path.translate(pad + left - bounds.left(), pad - bounds.top())
             painter.setRenderHint(QPainter.Antialiasing)
             painter.fillPath(path, color)
     rgba.flags.writeable = False
