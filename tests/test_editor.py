@@ -71,8 +71,9 @@ def test_no_stale_bar(window, editor, paths):
     editor.visible_bar.click()
     editor.sizes["margin_x"].setValue(1000)
     assert "fit" in editor.message.text() and not window.export_button.isEnabled()
-    editor.preset.setCurrentIndex(2)
+    editor.reset_button.click()
     assert window.export_button.isEnabled()
+    editor.label.click()
     other = paths[0].with_name("another.tif")
     tif.imwrite(other, np.ones((256, 512), dtype="uint8"))
     assert window.open_path(other)
@@ -83,27 +84,53 @@ def test_no_stale_bar(window, editor, paths):
 
 def test_style_and_placement(editor, window, monkeypatch):
     window.calibration.x.setText("0.2")
-    editor.preset.setCurrentIndex(1)
+    white, black = editor.color.group.buttons()[:2]
+    black.click()
     assert np.all(editor.annotation.rgba[..., :3] == 0)
-    editor.preset.setCurrentIndex(2)
-    assert editor.label.isChecked()
+    white.click()
+    # Dependent settings stay hidden until they can affect the bar.
+    assert not editor.main.isRowVisible(editor.sizes["font_size"])
+    assert not editor.form.isRowVisible(editor.sizes["padding"])
+    editor.label.click()
+    assert editor.main.isRowVisible(editor.sizes["font_size"])
     editor.sizing.setCurrentText("px")
     editor.sizes["margin_x"].setValue(3)
     editor.sizes["margin_y"].setValue(3)
     editor.backdrop.click()
+    assert editor.form.isRowVisible(editor.sizes["padding"])
     editor.bold.click()
     for index, corner in enumerate(CORNERS):
-        editor.corner.setCurrentIndex(index)
+        editor.corner.group.button(index).click()
         patch = editor.annotation
         h, w = patch.rgba.shape[:2]
         assert patch.x == (3 if corner.endswith("left") else 512 - 3 - w)
         assert patch.y == (3 if corner.startswith("top") else 256 - 3 - h)
         assert patch.rgba[0, 0, 3] == 160
         assert patch.geometry.width_px == 100
-    monkeypatch.setattr(QColorDialog, "getColor", lambda *_: QColor(10, 100, 50))
-    editor.color.click()
-    assert "Grayscale" in editor.message.text()
-    assert not window.export_button.isEnabled()
+    # A custom color becomes the matching gray on a grayscale image.
+    monkeypatch.setattr(QColorDialog, "getColor", lambda *_: QColor(10, 100, 50, 200))
+    editor.color.custom.click()
+    assert editor.color.rgba() == (67, 67, 67, 200) and editor.color.custom.isChecked()
+    assert window.export_button.isEnabled()
+    monkeypatch.setattr(QColorDialog, "getColor", lambda *_: QColor())
+    editor.color.custom.click()
+    assert editor.color.rgba() == (67, 67, 67, 200) and editor.color.custom.isChecked()
+    white.click()
+    assert editor.color.rgba() == (255, 255, 255, 255) and white.isChecked()
+
+
+def test_rgb_keeps_custom_color_and_gray_converts_it(window, editor, paths, monkeypatch):
+    rgb = paths[0].with_name("rgb.tif")
+    tif.imwrite(rgb, np.zeros((256, 512, 3), dtype="uint8"), photometric="rgb")
+    assert window.open_path(rgb)
+    window.calibration.x.setText("0.2")
+    monkeypatch.setattr(QColorDialog, "getColor", lambda *_: QColor(23, 193, 164))
+    editor.color.custom.click()
+    bar = editor.annotation.rgba
+    assert tuple(bar[-1, -1]) == (23, 193, 164, 255)
+    # Appearance follows the next image, converted for grayscale.
+    assert window.open_path(paths[0])
+    assert editor.color.rgba() == (139, 139, 139, 255)
 
 
 def run_export(window, folder, mode, qt, monkeypatch):
@@ -176,7 +203,7 @@ def test_calibration_and_appearance_are_independent(window, editor):
     calibration.y.setText("0.32")
     calibration.next_button.click()
     editor.length.setText("15")
-    editor.preset.setCurrentIndex(2)
+    editor.label.click()
     assert (calibration.x.text(), calibration.y.text()) == ("0.25", "0.32")
     assert editor.annotation.geometry.width_px == 60
     style = editor.style_settings()
@@ -196,7 +223,7 @@ def test_calibration_and_appearance_are_independent(window, editor):
     assert editor.calibrate.isVisible() and editor.style_settings() == style
 
 
-def test_unit_text_footer_and_preset_panel(window, editor):
+def test_unit_text_footer_and_reset_panel(window, editor):
     window.calibration.x.setText("0.2")
     editor.length.setText("16.5")
     editor.units.setCurrentText("nm")
@@ -210,21 +237,21 @@ def test_unit_text_footer_and_preset_panel(window, editor):
     editor.units.setCurrentText("nm")
     assert editor.length.placeholderText() == "Auto · 20000"
     editor.sizes["panel_mm"].setValue(80)
-    for index in range(3):
-        editor.preset.setCurrentIndex(index)
-        assert editor.sizes["panel_mm"].value() == 80
-        assert editor.style_settings().panel_mm == 80
+    editor.label.click()
+    editor.reset_button.click()
+    assert not editor.label.isChecked()
+    assert editor.sizes["panel_mm"].value() == 80
+    assert editor.style_settings().panel_mm == 80
 
 
 def test_size_units_convert_without_changing_the_bar(window, editor):
     window.calibration.x.setText("0.2")
     editor.sizes["panel_mm"].setValue(40)
-    editor.preset.setCurrentIndex(2)
+    editor.label.click()
     before = editor.annotation
     panel_row = editor.sizes["panel_mm"]
     for unit in ["px", "%", "pt", "%", "px"]:
         editor.sizing.setCurrentText(unit)
-        assert editor.preset.currentText() == "Labeled white"
         assert editor.sizes["thickness"].suffix() == f" {unit}"
         assert editor.form.isRowVisible(panel_row) == (unit == "pt")
         after = editor.annotation
@@ -232,6 +259,6 @@ def test_size_units_convert_without_changing_the_bar(window, editor):
         np.testing.assert_array_equal(after.rgba, before.rgba)
     # On a 512 px image at 40 mm, 1 pt is 512 * 25.4 / (72 * 40) ≈ 4.52 px.
     assert editor.sizes["thickness"].value() == pytest.approx(4.52)
-    editor.preset.setCurrentIndex(1)
+    editor.reset_button.click()
     assert editor.sizing.currentText() == "px"
     assert editor.annotation.rgba.shape[0] == 5

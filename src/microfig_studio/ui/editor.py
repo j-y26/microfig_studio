@@ -2,17 +2,16 @@
 
 from math import floor, isfinite, log10
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor, QFontDatabase, QIcon, QPixmap
+from PySide6.QtCore import QSize, Signal
+from PySide6.QtGui import QColor, QFontDatabase
 from PySide6.QtWidgets import (
-    QAbstractSpinBox, QCheckBox, QColorDialog, QComboBox, QDoubleSpinBox, QFormLayout,
-    QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget,
+    QAbstractSpinBox, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDoubleSpinBox,
+    QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget,
 )
 
 from ..calibration import Calibration, Candidate, Spacing, convert_length
-from ..rendering import (
-    CORNERS, LABELED_WHITE, PUBLICATION_BLACK, PUBLICATION_WHITE, Style, format_length, render,
-)
+from ..rendering import CORNERS, PUBLICATION_WHITE, Style, format_length, render
+from .theme import icon
 
 
 def suggested_length(field_um: float) -> float:
@@ -28,6 +27,10 @@ def suggested_length(field_um: float) -> float:
 LENGTHS = ("thickness", "margin_x", "margin_y", "font_size", "gap", "padding")
 # Decimals and keyboard step for each size unit.
 PRECISION = {"pt": (2, 0.25), "px": (2, 1), "%": (3, 0.1)}
+WHITE, BLACK, BACKGROUND = (255, 255, 255, 255), (0, 0, 0, 255), (0, 0, 0, 160)
+# Common sans-serif typefaces, offered only when installed.
+FONTS = ("Arial", "Helvetica", "Helvetica Neue", "Liberation Sans", "DejaVu Sans",
+         "Noto Sans", "Segoe UI", "Calibri", "Verdana", "Roboto", "Open Sans", "Inter")
 
 
 def choices(items):
@@ -107,6 +110,122 @@ class CalibrationEditor(QWidget):
         self.spacing_changed.emit(spacing)
 
 
+def achromatic(rgba):
+    """Grayscale images need equal channels. Keep opacity and perceived lightness."""
+    r, g, b, a = rgba
+    gray = round(0.299 * r + 0.587 * g + 0.114 * b)
+    return gray, gray, gray, a
+
+
+class Swatches(QWidget):
+    """A few one-click colors plus a custom color with opacity."""
+
+    changed = Signal()
+
+    def __init__(self, presets, title):
+        super().__init__()
+        self.title = title
+        self.gray = False
+        self.value = presets[0][1]
+        self.group = QButtonGroup(self)
+        self.presets = {}
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(6)
+        for name, rgba in presets:
+            button = self.swatch(name)
+            self.paint(button, rgba)
+            self.presets[rgba] = button
+            button.clicked.connect(lambda checked=False, c=rgba: self.choose(c))
+        self.custom = self.swatch("Custom color and opacity")
+        self.custom.clicked.connect(self.pick)
+        row.addStretch()
+        self.set_rgba(self.value)
+
+    def swatch(self, tip):
+        button = QPushButton(checkable=True)
+        button.setFixedSize(30, 26)
+        button.setToolTip(tip)
+        button.setAccessibleName(tip)
+        self.group.addButton(button)
+        self.layout().addWidget(button)
+        return button
+
+    @staticmethod
+    def paint(button, rgba, text=""):
+        r, g, b, a = rgba
+        ink = "#101317" if a > 127 and 0.299 * r + 0.587 * g + 0.114 * b > 140 else "#e9eef3"
+        button.setText(text)
+        button.setStyleSheet(
+            f"QPushButton {{ background: rgba({r}, {g}, {b}, {a}); color: {ink}; padding: 0;"
+            " border: 1px solid #465362; border-radius: 5px; font-weight: bold; }"
+            " QPushButton:checked { border: 2px solid #73e3cc; }")
+
+    def rgba(self):
+        return self.value
+
+    def set_gray(self, gray):
+        self.gray = gray
+        self.custom.setToolTip("Custom gray and opacity" if gray else "Custom color and opacity")
+        self.set_rgba(self.value)
+
+    def set_rgba(self, rgba):
+        self.value = achromatic(rgba) if self.gray else tuple(rgba)
+        button = self.presets.get(self.value)
+        if button is None:
+            self.paint(self.custom, self.value, "…")
+            button = self.custom
+        else:
+            self.paint(self.custom, (34, 39, 47, 255), "…")
+        button.setChecked(True)
+        color = QColor(*self.value)
+        self.custom.setToolTip(f"{self.custom.toolTip().split(' · ')[0]} · "
+                               f"{color.name().upper()} {round(color.alphaF() * 100)}%")
+
+    def choose(self, rgba):
+        self.set_rgba(rgba)
+        self.changed.emit()
+
+    def pick(self):
+        chosen = QColorDialog.getColor(QColor(*self.value), self, self.title,
+                                       QColorDialog.ShowAlphaChannel)
+        # Restore the checked swatch on cancel; convert to gray when required.
+        self.set_rgba(chosen.getRgb() if chosen.isValid() else self.value)
+        if chosen.isValid():
+            self.changed.emit()
+
+
+class CornerPicker(QWidget):
+    """Four corner anchors as one row of icon buttons."""
+
+    changed = Signal()
+
+    def __init__(self):
+        super().__init__()
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(2)
+        self.group = QButtonGroup(self)
+        for index, corner in enumerate(CORNERS):
+            button = QPushButton(checkable=True)
+            button.setIcon(icon(corner))
+            button.setIconSize(QSize(22, 22))
+            button.setFixedSize(32, 28)
+            name = corner.replace("-", " ").capitalize()
+            button.setToolTip(name)
+            button.setAccessibleName(name)
+            self.group.addButton(button, index)
+            row.addWidget(button)
+        row.addStretch()
+        self.group.idClicked.connect(lambda _: self.changed.emit())
+
+    def index(self):
+        return self.group.checkedId()
+
+    def set_index(self, index):
+        self.group.button(index).setChecked(True)
+
+
 class ScaleBarEditor(QWidget):
     changed = Signal()
 
@@ -138,19 +257,41 @@ class ScaleBarEditor(QWidget):
         self.message.setWordWrap(True)
         layout.addWidget(self.message)
 
-        layout.addWidget(QLabel("Appearance", objectName="heading"))
-        self.preset = choices(["Publication white", "Publication black", "Labeled white", "Custom"])
-        layout.addWidget(self.preset)
-        style = QFormLayout()
-        self.color = QPushButton()
-        self.color.setToolTip("Choose foreground color and opacity")
+        heading = QHBoxLayout()
+        heading.addWidget(QLabel("Appearance", objectName="heading"))
+        heading.addStretch()
+        self.reset_button = QPushButton("Reset", objectName="disclosure")
+        self.reset_button.setToolTip("Restore the default appearance. Keeps size units and panel width.")
+        heading.addWidget(self.reset_button)
+        layout.addLayout(heading)
+
+        self.sizes = {}
+        for key in ("panel_mm", *LENGTHS):
+            spin = QDoubleSpinBox()
+            spin.setButtonSymbols(QAbstractSpinBox.NoButtons)
+            spin.setRange(0, 100000)
+            spin.setValue(getattr(Style(), key))
+            self.sizes[key] = spin
+        self.sizes["panel_mm"].setRange(1, 10000)
+        self.sizes["panel_mm"].setSuffix(" mm")
+        self.sizes["panel_mm"].setToolTip("Printed width of this image panel, used by pt sizes")
+
+        self.main = QFormLayout()
+        self.main.setVerticalSpacing(12)
+        self.color = Swatches([("White", WHITE), ("Black", BLACK)], "Scale bar color")
+        self.corner = CornerPicker()
+        self.corner.set_index(CORNERS.index(Style().corner))
         self.label = QCheckBox("Show length label")
-        self.corner = choices([c.replace("-", " ").capitalize() for c in CORNERS])
-        self.corner.setCurrentIndex(CORNERS.index(Style().corner))
-        style.addRow("Color", self.color)
-        style.addRow("Corner", self.corner)
-        layout.addLayout(style)
-        layout.addWidget(self.label)
+        self.backdrop = QCheckBox("Background")
+        self.back_color = Swatches([("Black", BACKGROUND), ("White", (255, 255, 255, 160))],
+                                   "Background color")
+        self.main.addRow("Color", self.color)
+        self.main.addRow("Position", self.corner)
+        self.main.addRow("Thickness", self.sizes["thickness"])
+        self.main.addRow(self.label)
+        self.main.addRow("Text size", self.sizes["font_size"])
+        self.main.addRow(self.backdrop, self.back_color)
+        layout.addLayout(self.main)
 
         advanced = QPushButton("Advanced ▸", objectName="disclosure")
         advanced.setCheckable(True)
@@ -164,48 +305,31 @@ class ScaleBarEditor(QWidget):
         form.setContentsMargins(0, 0, 0, 0)
         self.sizing = choices(["pt", "px", "%"])
         self.sizing.setToolTip("Points at panel width, source pixels, or percent of image width")
-        form.addRow("Size units", self.sizing)
-        self.sizes = {}
-        for key, title in [("panel_mm", "Panel width"), ("thickness", "Thickness"),
-                           ("margin_x", "X margin"), ("margin_y", "Y margin"),
-                           ("font_size", "Font size"), ("gap", "Label gap"), ("padding", "Padding")]:
-            spin = QDoubleSpinBox()
-            spin.setButtonSymbols(QAbstractSpinBox.NoButtons)
-            spin.setRange(0, 100000)
-            spin.setValue(getattr(Style(), key))
-            self.sizes[key] = spin
-            form.addRow(title, spin)
-        self.sizes["panel_mm"].setRange(1, 10000)
-        self.sizes["panel_mm"].setSuffix(" mm")
-        self.sizes["panel_mm"].setToolTip("Printed width of this image panel, used by pt sizes")
-        self.show_size_unit("pt")
-        self.family = choices(["System default", *QFontDatabase.families()])
-        self.family.setMinimumContentsLength(8)
-        self.family.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.family.setMaximumWidth(145)
-        form.addRow("Typeface", self.family)
+        available = set(QFontDatabase.families())
+        self.family = choices(["Default", *[name for name in FONTS if name in available]])
         self.bold = QCheckBox("Bold label")
-        self.backdrop = QCheckBox("Background")
-        self.back_color = QPushButton()
+        form.addRow("Size units", self.sizing)
+        form.addRow("Panel width", self.sizes["panel_mm"])
+        form.addRow("X margin", self.sizes["margin_x"])
+        form.addRow("Y margin", self.sizes["margin_y"])
+        form.addRow("Label gap", self.sizes["gap"])
+        form.addRow("Typeface", self.family)
         form.addRow(self.bold)
-        form.addRow(self.backdrop)
-        form.addRow("Fill", self.back_color)
-        self.set_color(self.color, PUBLICATION_WHITE.color)
-        self.set_color(self.back_color, (0, 0, 0, 160))
+        form.addRow("Padding", self.sizes["padding"])
+        self.show_size_unit("pt")
 
         self.length.textChanged.connect(self.refresh)
         self.visible_bar.toggled.connect(self.refresh)
         self.units.currentTextChanged.connect(self.change_unit)
-        self.preset.currentIndexChanged.connect(self.apply_preset)
-        self.color.clicked.connect(lambda: self.choose_color(self.color))
-        self.back_color.clicked.connect(lambda: self.choose_color(self.back_color))
-        for control in (self.label, self.bold, self.backdrop):
-            control.toggled.connect(self.custom)
+        self.reset_button.clicked.connect(self.reset_style)
         self.sizing.currentTextChanged.connect(self.change_sizing)
-        for combo in (self.corner, self.family):
-            combo.currentIndexChanged.connect(self.custom)
+        for control in (self.label, self.bold, self.backdrop):
+            control.toggled.connect(self.style_changed)
+        for widget in (self.color, self.back_color, self.corner):
+            widget.changed.connect(self.style_changed)
+        self.family.currentIndexChanged.connect(self.style_changed)
         for spin in self.sizes.values():
-            spin.valueChanged.connect(self.custom)
+            spin.valueChanged.connect(self.style_changed)
 
     def reset_image(self, info):
         # Never propagate a measurement from another acquisition.
@@ -213,6 +337,8 @@ class ScaleBarEditor(QWidget):
         self.spacing = None
         self.length.clear()
         self.visible_bar.setChecked(True)
+        for swatches in (self.color, self.back_color):
+            swatches.set_gray(info.channels == 1)
         self.info = info
         self.refresh()
 
@@ -260,64 +386,45 @@ class ScaleBarEditor(QWidget):
         self.updating = False
         self.refresh()
 
-    def set_color(self, button, rgba):
-        color = QColor(*rgba)
-        button.setProperty("ink", color)
-        button.setText(f"{color.name().upper()}   {round(color.alphaF() * 100)}%")
-        swatch = QPixmap(15, 15)
-        swatch.fill(color)
-        button.setIcon(QIcon(swatch))
-        button.setStyleSheet("background: #22272f;")
-
-    def choose_color(self, button):
-        chosen = QColorDialog.getColor(button.property("ink"), self, "Annotation color",
-                                       QColorDialog.ShowAlphaChannel)
-        if chosen.isValid():
-            self.set_color(button, chosen.getRgb())
-            self.custom()
-
-    def apply_preset(self, index):
-        if index == 3:
-            return
+    def reset_style(self):
         # Apply the controls as one change so intermediate sizes cannot render.
-        # Panel width and size unit describe the figure layout, so presets keep
-        # them and convert their own dimensions into the selected unit.
+        # Size unit and panel width describe the figure layout, so they stay.
         self.updating = True
-        preset = (PUBLICATION_WHITE, PUBLICATION_BLACK, LABELED_WHITE)[index]
-        self.set_color(self.color, preset.color)
-        self.set_color(self.back_color, (0, 0, 0, 160))
-        self.family.setCurrentIndex(0)
-        self.label.setChecked(preset.label)
-        self.bold.setChecked(preset.bold)
+        default = PUBLICATION_WHITE
+        self.color.set_rgba(default.color)
+        self.back_color.set_rgba(BACKGROUND)
+        self.corner.set_index(CORNERS.index(default.corner))
+        self.label.setChecked(default.label)
+        self.bold.setChecked(default.bold)
         self.backdrop.setChecked(False)
-        self.corner.setCurrentIndex(CORNERS.index(preset.corner))
-        self.set_sizes({key: getattr(preset, key) for key in LENGTHS}, preset.sizing)
+        self.family.setCurrentIndex(0)
+        self.set_sizes({key: getattr(default, key) for key in LENGTHS}, default.sizing)
         self.updating = False
         self.refresh()
 
-    def custom(self):
-        if self.updating:
-            return
-        self.preset.setCurrentText("Custom")
-        self.refresh()
+    def style_changed(self):
+        if not self.updating:
+            self.refresh()
 
     def style_settings(self):
         return Style(
-            corner=CORNERS[self.corner.currentIndex()], sizing=self.sizing.currentText(),
-            color=self.color.property("ink").getRgb(), label=self.label.isChecked(),
-            bold=self.bold.isChecked(),
+            corner=CORNERS[self.corner.index()], sizing=self.sizing.currentText(),
+            color=self.color.rgba(), label=self.label.isChecked(), bold=self.bold.isChecked(),
             font_family=self.family.currentText() if self.family.currentIndex() else Style().font_family,
-            background=self.back_color.property("ink").getRgb() if self.backdrop.isChecked() else None,
+            background=self.back_color.rgba() if self.backdrop.isChecked() else None,
             **{key: spin.value() for key, spin in self.sizes.items()},
         )
 
     def refresh(self):
         if self.info is None:
             return
-        for widget in (self.sizes["font_size"], self.sizes["gap"], self.bold, self.family):
-            widget.setEnabled(self.label.isChecked())
-        for widget in (self.sizes["padding"], self.back_color):
-            widget.setEnabled(self.backdrop.isChecked())
+        # Hide settings that cannot affect the current bar.
+        labeled, backdrop = self.label.isChecked(), self.backdrop.isChecked()
+        self.main.setRowVisible(self.sizes["font_size"], labeled)
+        for widget in (self.sizes["gap"], self.family, self.bold):
+            self.form.setRowVisible(widget, labeled)
+        self.form.setRowVisible(self.sizes["padding"], backdrop)
+        self.back_color.setVisible(backdrop)
 
         # Remove any old result before validating. Invalid input cannot leave an
         # earlier bar on screen or enable export with stale calibration.

@@ -1,5 +1,7 @@
 """Dark workspace palette and small, resolution-independent tool icons."""
 
+from pathlib import Path
+
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
@@ -43,13 +45,14 @@ QMenu::item { padding: 9px 16px; }
 QMenu::item:selected { background: #31534f; }
 QCheckBox { spacing: 8px; }
 QCheckBox::indicator { width: 15px; height: 15px; border: 1px solid #627589; border-radius: 4px; }
-QCheckBox::indicator:checked { background: #73e3cc; border: 3px solid #31534f; width: 11px; height: 11px; }
+QCheckBox::indicator:checked { background: #73e3cc; border-color: #73e3cc; image: url("CHECK"); }
+QCheckBox::indicator:hover { border-color: #73e3cc; }
 QLineEdit:focus, QComboBox:focus { border-color: #73e3cc; }
 QDoubleSpinBox:disabled { color: #798492; }
 QLineEdit, QComboBox, QDoubleSpinBox, QSpinBox { background: #101317; padding: 4px 6px; border: 1px solid #30363e; border-radius: 5px; }
 QDoubleSpinBox:focus, QSpinBox:focus { border-color: #73e3cc; }
 QToolTip { color: #e9eef3; background: #22272f; border: 1px solid #30363e; }
-"""
+""".replace("CHECK", Path(__file__).with_name("check.svg").as_posix())
 
 _PATHS = {
     "brand": "M2 8V2H8 M16 2H22V8 M22 16V22H16 M8 22H2V16 M7 17H17",
@@ -59,6 +62,11 @@ _PATHS = {
     "zoom": "M16 10a6.5 6.5 0 1 1-13 0a6.5 6.5 0 1 1 13 0 M14 15L21 22 M7 10H12 M9.5 7.5V12.5",
     "bar": "M2 8V16 M22 8V16 M2 12H22 M7 9V12 M12 7V12 M17 9V12",
     "panel": "M2 4H22V20H2Z M15 4V20",
+    # Scale bar anchors: an image frame with a short bar in one corner.
+    "top-left": "M3 5H21V19H3Z M6 8.5H11",
+    "top-right": "M3 5H21V19H3Z M13 8.5H18",
+    "bottom-left": "M3 5H21V19H3Z M6 15.5H11",
+    "bottom-right": "M3 5H21V19H3Z M13 15.5H18",
 }
 
 

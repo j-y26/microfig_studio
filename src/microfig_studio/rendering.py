@@ -119,6 +119,8 @@ def render(calibration: Calibration, length: float, unit: str = "µm",
         if size > 32767:
             raise ValueError("Font size exceeds the supported rendering range.")
         font = QFont(style.font_family)
+        # "sans-serif" is an alias on Linux only. Ask for a sans-serif fallback.
+        font.setStyleHint(QFont.SansSerif)
         font.setPixelSize(size)
         font.setBold(style.bold)
         symbol = "µm" if unit in ("um", "μm") else unit

@@ -171,6 +171,7 @@ class MainWindow(QMainWindow):
     def make_inspector(self):
         scroll = QScrollArea()
         scroll.setFixedWidth(312)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         scroll.setWidgetResizable(True)
         panel = QWidget(objectName="panel")
         scroll.setWidget(panel)
@@ -239,9 +240,12 @@ class MainWindow(QMainWindow):
             spin.setRange(0, 65535)
             spin.setButtonSymbols(QAbstractSpinBox.NoButtons)
             form.addRow(title, spin)
-        form.addRow(button("Full range", "Show 0–65535", lambda: self.display(0, 65535), role="action"),
-                    button("Fit intensity", "Use one range for all channels", self.fit_intensity,
-                           role="action"))
+        presets = QHBoxLayout()
+        presets.addWidget(button("Full range", "Show 0–65535", lambda: self.display(0, 65535),
+                                 role="action"), 1)
+        presets.addWidget(button("Fit intensity", "Use one range for all channels",
+                                 self.fit_intensity, role="action"), 1)
+        form.addRow(presets)
         form.addRow(button("Apply to preview", "Source intensities stay unchanged",
                            lambda: self.display(self.low.value(), self.high.value()), role="action"))
         fields.addWidget(self.range_panel)

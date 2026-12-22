@@ -68,19 +68,22 @@ loading large TIFFs can temporarily pause the interface.
    Switching units converts an explicit length.
    Clear the field to suggest a round length (1, 2 or 5 times a power of ten)
    nearest 17.5% of the field width. Review the actual raster length in µm.
-4. Select a preset, corner, color and optional label. **Advanced** controls
-   thickness, margins, font and background. Size units apply to all numeric
-   style dimensions except panel width, which is always in mm and only applies
-   to pt. Changing size units converts the values, so the bar looks the same.
-   Presets keep the selected size unit and panel width.
+4. Pick a color, corner and thickness, and optionally a length label with its
+   text size and a background. **…** opens a custom color with opacity. On a
+   grayscale image a custom color becomes the matching gray. **Advanced** sets
+   size units, margins, label gap, typeface, bold and background padding, and
+   shows only settings that affect the current bar. Size units apply to all
+   numeric style dimensions except panel width, which is always in mm and only
+   applies to pt. Changing size units converts the values, so the bar looks the
+   same. **Reset** restores the default look but keeps size units and panel width.
 5. Toggle **Show scale bar** to compare with the original. A hidden or invalid
-   bar disables export. Grayscale images require achromatic colors.
+   bar disables export.
 6. Choose **Export** and a separate existing output directory. The worker
    captures the current image and bar, then verifies each file independently.
    A white bar at 65535 can change auto-scaling in external 16-bit viewers.
 
-Switching tabs keeps the preview and settings intact. Appearance presets never
-change microscope spacing. Calibration and length reset on each successful open. Appearance and the
+Switching tabs keeps the preview and settings intact. Appearance never
+changes microscope spacing. Calibration and length reset on each successful open. Appearance and the
 last successful output folder last for this session only. No microscope
 profiles are inferred from TIFF resolution, names or image dimensions.
 

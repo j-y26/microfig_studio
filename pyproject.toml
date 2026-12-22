@@ -15,6 +15,9 @@ microfig-studio = "microfig_studio.app:main"
 [project.optional-dependencies]
 test = ["pytest==9.0.3"]
 
+[tool.setuptools.package-data]
+microfig_studio = ["ui/*.svg"]
+
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]
