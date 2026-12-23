@@ -69,8 +69,9 @@ temporarily pause the interface.
 
 ## Edit and export a scale bar
 
-1. Open a TIFF and choose **Pixel size** in the right inspector.
-2. Enter the verified size of one pixel for this specific image in nm/px,
+1. Open a TIFF and choose **Calibration** in the right inspector.
+2. Review the acquisition details. Choose **Use OME** to confirm a detected
+   physical pixel size, apply a verified profile, or enter spacing in nm/px,
    µm/px or mm/px. Switching the unit converts the entry. One value applies
    to both X and Y. Tick **Non-square pixels** only if they differ, then enter
    X and Y separately. The horizontal bar always uses X.
@@ -96,15 +97,44 @@ Switching tabs keeps the preview and settings intact. Appearance never
 changes the pixel size. Pixel size and length reset on each successful open.
 No microscope profiles are inferred from TIFF resolution, names or dimensions.
 
+## Calibration evidence
+
+The **Calibration** tab shows microscope and objective metadata linked to
+the open image, scan zoom, pixel dimensions, binning and available device
+information. A dash means the information is missing. Field width and height
+are computed from the current image dimensions and accepted X/Y spacing.
+
+For supported single-plane OME RGB images, physical pixel sizes in nm, µm or
+mm are offered for confirmation. [OME 2015-01](https://www.openmicroscopy.org/Schemas/Documentation/Generated/OME-2015-01/ome_xsd.html)
+and [OME 2016-06](https://www.openmicroscopy.org/Schemas/Documentation/Generated/OME-2016-06/ome_xsd.html)
+default omitted physical-size units to µm. Missing Y spacing stays unknown.
+An override differing by more than 1% of the larger known value on either
+axis requires confirmation. Inspect warnings about inconsistent lens metadata.
+
+Only verified instrument-specific mappings may supplement OME. No such
+mapping is enabled yet. Generic TIFF make/model can identify a camera alone.
+TIFF resolution, filenames and scan dimensions cannot establish a microscope
+or pixel size. Separate configurations can describe different scan widths,
+fields of view, zoom factors or export histories.
+
+Run the optional local audit on a private folder after installation with
+`python examples/audit_metadata.py INPUT_FOLDER NEW_REPORT.csv`. Supply
+`--facility NAME` for a user-provided label. Store the CSV outside the input
+folder. It contains relative filenames and selected metadata. No profiles are
+created by the audit.
+
 ## Reuse microscope profiles and appearance presets
 
 With an image open, use the two independent libraries in the right inspector.
 
-- **Pixel size → Save as…** records the current spacing and reference dimensions.
+- **Calibration → Save as…** records the current spacing and reference dimensions.
   Give the setup a unique name, describe the acquisition and enter the source
   of the verified calibration. Zoom is descriptive. Use a separate record for
   each configuration that changes spatial sampling.
-- **Profiles…** searches by name, instrument, objective, setup or notes. Review
+- **Profiles…** groups configurations by facility, then microscope. Unassigned
+  entries stay accessible. The same configuration name can occur on different
+  instruments. Search across groups by name, instrument, objective, setup or
+  notes. Review
   the setup, then confirm original sampling, an unresampled crop, a full-field
   resize or a resized crop. The last option needs the crop dimensions before
   resizing, entered as width × height. If sampling is uncertain, leave the
@@ -230,11 +260,11 @@ png, tiff = export(image, annotation, "exports", mode="both")
 | Single-plane MINISBLACK grayscale, unsigned 8 or 16 bit | Synthetic round trips passed |
 | Single-plane interleaved RGB, unsigned 8 or 16 bit | Synthetic round trips passed |
 | Uncompressed and Deflate without prediction | Synthetic round trips passed |
-| One self-contained OME RGB plane matching the TIFF directory | Synthetic tests and four Nikon Ti2 exports at 2304 × 2304 passed (one 8-bit, three 16-bit) |
-| LZW, interleaved 8-bit RGB strips, standard fill order, no predictor | Synthetic tests and four Leica exports at 1024 × 1024 passed |
+| One self-contained OME RGB plane matching the TIFF directory | Synthetic tests and four real exports at 2304 × 2304 passed (one 8-bit, three 16-bit) |
+| LZW, interleaved 8-bit RGB strips, standard fill order, no predictor | Synthetic tests and four real exports at 1024 × 1024 passed |
 | Multipage, pyramids, separate channels, alpha, MINISWHITE, palette, signed or floating point, rotated or mirrored, other OME layouts and ImageJ | Unsupported |
 | Other compression schemes or predictors | Unsupported |
-| INFINITY phase-contrast RGB TIFF, 1600 × 1200, Deflate, no resolution tags | Three real exports opened and round-tripped. Specimen spacing unknown. |
+| Phase-contrast RGB TIFF, 1600 × 1200, Deflate, no resolution tags | Three real exports opened and round-tripped. Specimen spacing unknown. |
 | Other microscope exports, very large files and tiled inputs | Untested |
 
 For supported Nikon files, MicroFig checks the OME dimensions and channel

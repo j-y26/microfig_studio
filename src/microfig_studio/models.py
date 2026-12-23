@@ -2,6 +2,10 @@
 
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .metadata import Acquisition
 
 import numpy as np
 from numpy.typing import NDArray
@@ -28,6 +32,7 @@ class ImageInfo:
     unsupported_reason: str | None
     spacing_x_um: float | None = None
     spacing_y_um: float | None = None
+    acquisition: "Acquisition | None" = None
 
     @property
     def supported(self) -> bool:

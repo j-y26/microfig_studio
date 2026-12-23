@@ -22,6 +22,12 @@ class Preset:
     profile_id: str = field(default_factory=lambda: str(uuid4()))
 
 
+def _name_key(item):
+    """Configuration names need only be unique within the same instrument."""
+    scope = (item.facility.casefold(), item.instrument.casefold()) if isinstance(item, CalibrationProfile) else ()
+    return (*scope, item.name.casefold())
+
+
 @dataclass(frozen=True)
 class Settings:
     profiles: tuple[CalibrationProfile, ...] = ()
@@ -37,7 +43,7 @@ class Settings:
         kind = "profiles" if isinstance(item, CalibrationProfile) else "presets"
         records = getattr(self, kind)
         remaining = tuple(r for r in records if r.profile_id != item.profile_id)
-        if any(r.name.casefold() == item.name.casefold() for r in remaining):
+        if any(_name_key(r) == _name_key(item) for r in remaining):
             raise ValueError("That name is already used. Choose a different name.")
         return replace(self, **{kind: remaining + (item,)})
 
@@ -57,9 +63,9 @@ class Settings:
                 archived = item.profile_id in other.archived
                 if any(r.profile_id == item.profile_id for r in result.profiles + result.presets):
                     item = replace(item, profile_id=str(uuid4()))
-                names = {r.name.casefold() for r in existing}
+                names = {_name_key(r) for r in existing}
                 name, n = item.name, 2
-                while name.casefold() in names:
+                while _name_key(replace(item, name=name)) in names:
                     name = f"{item.name} ({n})"
                     n += 1
                 item = replace(item, name=name)
@@ -120,15 +126,18 @@ def decode(raw: bytes) -> Settings:
                 raise ValueError("Expected a list of records.")
             for row in data[kind]:
                 key, name = row["profile_id"], row["name"]
-                if not key.strip() or key in ids or not name.strip() or name.casefold() in names:
+                if not key.strip() or key in ids or not name.strip():
                     raise ValueError("Missing or duplicate ID or name.")
                 ids.add(key)
-                names.add(name.casefold())
                 if kind == "profiles":
                     records.append(_profile(row))
                 else:
                     row["style"] = _style(row["style"])
                     records.append(Preset(**row))
+                scoped_name = _name_key(records[-1])
+                if scoped_name in names:
+                    raise ValueError("Duplicate entry name in this group.")
+                names.add(scoped_name)
             data[kind] = tuple(records)
         if not isinstance(data["archived"], list) or not set(data["archived"]) <= ids:
             raise ValueError("Invalid archive list.")

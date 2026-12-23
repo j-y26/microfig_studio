@@ -1,0 +1,128 @@
+"""Generic synthetic instruments only. No personal profiles or vendor defaults."""
+
+import numpy as np
+import pytest
+import tifffile as tif
+
+from microfig_studio.calibration import CalibrationProfile, Spacing
+from microfig_studio.image_io import inspect_image
+from microfig_studio.profiles import Settings, decode, encode
+from microfig_studio.ui.library import LibraryDialog, RecordDialog
+
+
+def write_ome(path, sizes, version="2015-01"):
+    # The first instrument is deliberately unrelated to this acquisition.
+    xml = f"""<OME xmlns="http://www.openmicroscopy.org/Schemas/OME/{version}">
+    <Instrument ID="unused"><Microscope Model="Other"/></Instrument>
+    <Instrument ID="active"><Microscope Model="Test scope"/>
+      <Objective Model="Test 25x" NominalMagnification="1" LensNA="0.75"/>
+    </Instrument><Image><InstrumentRef ID="active"/>
+    <Pixels SizeX="512" SizeY="128" SizeZ="1" SizeT="1" SizeC="3" Type="uint8" {sizes}>
+    <Channel><DetectorSettings Binning="2x2"/></Channel><TiffData/>
+    </Pixels></Image></OME>"""
+    tif.imwrite(path, np.zeros((128, 512, 3), "u1"), photometric="rgb",
+                description=xml, metadata=None)
+
+
+@pytest.mark.parametrize("sizes,expected", [
+    ('PhysicalSizeX="0.4" PhysicalSizeY="0.5"', Spacing(0.4, 0.5)),
+    ('PhysicalSizeX="400" PhysicalSizeXUnit="nm"', Spacing(0.4)),
+    ('PhysicalSizeX="0.0004" PhysicalSizeXUnit="mm"', Spacing(0.4)),
+    ('PhysicalSizeX="nan"', None),
+    ('PhysicalSizeX="0"', None),
+    ('PhysicalSizeX="4" PhysicalSizeXUnit="unsupported"', None),
+    ('PhysicalSizeY="2"', None),
+])
+def test_acquisition_fields(paths, sizes, expected):
+    source, _ = paths
+    write_ome(source, sizes)
+    info = inspect_image(source)
+    meta = info.acquisition
+    assert meta.instrument == "Test scope" and meta.binning == "2x2"
+    assert "disagree" in meta.warning and meta.objective == "Test 25x"
+    assert meta.spacing == expected
+    assert info.spacing_x_um is None and info.spacing_y_um is None
+
+
+def test_unknown_schema_no_unit_assumption(paths):
+    source, _ = paths
+    write_ome(source, 'PhysicalSizeX="0.3"', "unknown")
+    assert inspect_image(source).acquisition.spacing is None
+
+
+def test_confirm_override_and_reset(window, paths):
+    source, other = paths
+    write_ome(source, 'PhysicalSizeX="0.2" PhysicalSizeY="0.2"')
+    assert window.open_path(source)
+    window.calibration_tab.click()
+    panel = window.calibration
+    assert panel.use_detected.isVisible() and not window.export_button.isEnabled()
+    panel.use_detected.click()
+    assert window.editor.spacing == Spacing(0.2, 0.2)
+    assert panel.values["Field"].text() == "102.4 × 25.6 µm"
+    assert window.editor.candidate.source == "OME physical pixel size"
+    record = RecordDialog(window, True)
+    assert record.fields["instrument"].text() == "Test scope"
+    assert record.fields["source"].text() == "OME physical pixel size"
+    panel.x.setText("0.4")
+    assert panel.override.isVisible() and window.viewer.annotation is None
+    panel.override.click()
+    assert window.editor.spacing == Spacing(0.4, 0.4)
+    assert window.export_button.isEnabled()
+    panel.use_detected.click()
+    assert window.editor.spacing == Spacing(0.2, 0.2)
+    assert not window.settings.profiles
+    tif.imwrite(other, np.zeros((512, 512), "u1"), resolution=(5555, 5555),
+                resolutionunit="CENTIMETER")
+    assert window.open_path(other)
+    assert panel.detected is None and panel.use_detected.isHidden()
+    assert "Test scope" not in panel.values["Microscope"].text()
+    assert window.editor.spacing is None
+
+
+def test_library_hierarchy_and_name_scope(window, paths):
+    source, _ = paths
+    tif.imwrite(source, np.zeros((512, 512), "u1"))
+    assert window.open_path(source)
+    settings = Settings()
+    for facility, instrument in [("North", "Alpha"), ("North", "Beta"), ("South", "Alpha")]:
+        settings = settings.put(CalibrationProfile("Same name", "Test", Spacing(1, 1), "Test",
+            (512, 512), facility=facility, instrument=instrument, zoom=1.25))
+    window.settings = decode(encode(settings))
+    browser = LibraryDialog(window, True)
+    assert browser.list.count() == 1
+    assert browser.facility.count() == 2 and browser.instrument.count() == 2
+    browser.history.setCurrentIndex(1)
+    browser.instrument.setCurrentText("Beta")
+    assert browser.item.instrument == "Beta" and not browser.apply_button.isEnabled()
+    browser.facility.setCurrentText("South")
+    assert browser.instrument.count() == 1 and browser.item.facility == "South"
+    browser.search.setText("Beta")
+    assert browser.item.facility == "North"
+    assert "1.25" in browser.list.item(0).text()
+
+
+@pytest.mark.parametrize("width", [512, 1024, 2048])
+def test_dimensions_and_print_resolution_never_establish_calibration(paths, width):
+    source, _ = paths
+    tif.imwrite(source, np.zeros((width, width), "u1"), resolution=(10000, 10000),
+                resolutionunit="CENTIMETER")
+    info = inspect_image(source)
+    assert (info.width, info.height) == (width, width)
+    assert info.acquisition.spacing is None and not info.acquisition.instrument
+
+
+def test_unknown_y_and_profile_conflict(window, paths):
+    source, _ = paths
+    write_ome(source, 'PhysicalSizeX="0.25"')
+    assert window.open_path(source)
+    panel = window.calibration
+    panel.use_detected.click()
+    assert window.editor.spacing == Spacing(0.25, None)
+    assert panel.values["Field"].text() == "128 × ? µm"
+    profile = CalibrationProfile("Setup", "Test setup", Spacing(0.5, 0.5), "Test measurement")
+    panel.apply_profile(profile, profile.for_image(window.image.info, history="unchanged"))
+    assert not window.export_button.isEnabled() and panel.pending.profile_id == profile.profile_id
+    panel.override.click()
+    assert window.editor.candidate.profile_id == profile.profile_id
+    assert window.editor.spacing == profile.spacing

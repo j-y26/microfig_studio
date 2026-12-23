@@ -224,7 +224,7 @@ class MainWindow(QMainWindow):
         tabs = QHBoxLayout()
         tabs.setSpacing(2)
         self.info_tab = button("Info", "Image information", lambda: self.select_tab(self.info_tab))
-        self.calibration_tab = button("Pixel size", "Size of one pixel", self.edit_calibration)
+        self.calibration_tab = button("Calibration", "Microscope and pixel size", self.edit_calibration)
         self.bar_tab = button("Scale bar", "Edit scale bar", self.edit_bar)
         for tab in (self.info_tab, self.calibration_tab, self.bar_tab):
             tab.setObjectName("tab")
@@ -451,7 +451,7 @@ class MainWindow(QMainWindow):
             self.depth_choice.setCurrentIndex(DEPTHS.index(depth))
         self.preview_note = self.range_note() if deep else ""
         self.editor.reset_image(info)
-        self.calibration.reset_image()
+        self.calibration.reset_image(info)
         self.properties.setVisible(self.info_tab.isChecked())
         dims = f"{info.width} × {info.height} px"
         channels = "RGB" if info.channels == 3 else "Grayscale"

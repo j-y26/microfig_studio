@@ -5,7 +5,7 @@ from datetime import date
 from pathlib import Path
 from uuid import uuid4
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QSignalBlocker
 from PySide6.QtWidgets import (
     QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout,
     QLabel, QLineEdit, QListWidget, QMessageBox, QPushButton, QVBoxLayout,
@@ -42,14 +42,21 @@ class RecordDialog(QDialog):
             form.addRow(self.current)
         self.fields = {}
         if microscope:
-            for key, title in (("configuration", "Acquisition setup"), ("source", "Calibration source"),
-                               ("instrument", "Microscope"), ("objective", "Objective"),
-                               ("facility", "Facility"), ("zoom", "Scan zoom"),
+            meta = parent.image.info.acquisition
+            candidate = parent.calibration.candidate
+            defaults = {"instrument": meta.instrument, "objective": meta.objective,
+                        "zoom": meta.zoom, "configuration": f"Binning {meta.binning}" if meta.binning else "",
+                        "source": candidate.source if candidate else ""}
+            if parent.calibration.profile:
+                defaults.update(vars(parent.calibration.profile))
+            for key, title in (("facility", "Facility"), ("instrument", "Microscope"),
+                               ("objective", "Objective"), ("zoom", "Scan zoom"),
+                               ("configuration", "Acquisition setup"), ("source", "Calibration source"),
                                ("verified_on", "Verified on"), ("notes", "Notes")):
                 edit = field("Required" if key in ("configuration", "source") else "Optional")
                 if key == "verified_on":
                     edit.setPlaceholderText("YYYY-MM-DD")
-                value = getattr(existing, key, None)
+                value = getattr(existing, key, defaults.get(key))
                 if value is not None:
                     edit.setText(str(value))
                 self.fields[key] = edit
@@ -116,6 +123,14 @@ class LibraryDialog(QDialog):
         layout = QVBoxLayout(self)
         self.search = field("Search profiles" if microscope else "Search presets")
         layout.addWidget(self.search)
+        if microscope:
+            groups = QFormLayout()
+            self.facility, self.instrument = choices([]), choices([])
+            groups.addRow("Facility", self.facility)
+            groups.addRow("Microscope", self.instrument)
+            layout.addLayout(groups)
+            self.facility.currentIndexChanged.connect(self.reload)
+            self.instrument.currentIndexChanged.connect(self.reload)
         self.list = QListWidget()
         layout.addWidget(self.list)
         self.detail = QLabel()
@@ -151,6 +166,24 @@ class LibraryDialog(QDialog):
         self.archived.toggled.connect(self.reload)
         self.reload()
 
+    @staticmethod
+    def group(combo, records, key, preferred):
+        # Keep the selected group when searching if it still has matches.
+        names = {}
+        for item in records:
+            value = getattr(item, key)
+            names.setdefault(value.casefold(), value)
+        selected = combo.currentData()
+        with QSignalBlocker(combo):
+            combo.clear()
+            for value in sorted(names):
+                combo.addItem(names[value] or "Unassigned", value)
+            if selected not in names and preferred in records:
+                selected = getattr(preferred, key).casefold()
+            if selected in names:
+                combo.setCurrentIndex(combo.findData(selected))
+        return [item for item in records if getattr(item, key).casefold() == combo.currentData()]
+
     def reload(self):
         self.list.clear()
         settings = self.window.settings
@@ -166,7 +199,16 @@ class LibraryDialog(QDialog):
             if query in " ".join(terms).casefold():
                 self.items.append(item)
         self.items.sort(key=lambda item: item.name.casefold())
-        self.list.addItems([item.name for item in self.items])
+        if self.microscope:
+            last = next((r for r in self.items if r.profile_id == settings.last_profile), None)
+            self.items = self.group(self.facility, self.items, "facility", last)
+            self.items = self.group(self.instrument, self.items, "instrument", last)
+            for item in self.items:
+                size = " × ".join(map(str, item.reference_size)) if item.reference_size else ""
+                zoom = f"{item.zoom:g}× zoom" if item.zoom else ""
+                self.list.addItem(" · ".join(filter(None, (item.name, item.objective, zoom, size))))
+        else:
+            self.list.addItems([item.name for item in self.items])
         preferred = next((i for i, item in enumerate(self.items)
                           if item.profile_id == settings.last_profile), 0)
         self.list.setCurrentRow(preferred)

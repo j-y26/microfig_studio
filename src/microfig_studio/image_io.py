@@ -13,6 +13,7 @@ import numpy as np
 import tifffile as tif
 
 from .models import Image, ImageInfo
+from .metadata import acquisition
 
 
 class ImageError(ValueError):
@@ -121,7 +122,7 @@ def _inspect(tiff: tif.TiffFile, path: Path) -> ImageInfo:
         dtype=str(page.dtype), bits_per_sample=page.bitspersample,
         photometric=page.photometric.name, compression=page.compression.name,
         axes=page.axes, resolution=resolution, resolution_unit=unit,
-        unsupported_reason=reason,
+        unsupported_reason=reason, acquisition=acquisition(tiff) if reason is None else None,
     )
 
 

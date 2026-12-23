@@ -66,6 +66,28 @@ class CalibrationEditor(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(14)
+        self.info = self.profile = self.detected = self.pending = None
+        layout.addWidget(QLabel("Acquisition", objectName="heading"))
+        self.setup = QFormLayout()
+        self.setup.setVerticalSpacing(6)
+        self.setup.setHorizontalSpacing(12)
+        self.values = {}
+        for title in ("Facility", "Microscope", "Objective", "Zoom", "Image", "Field",
+                      "Device", "Binning", "Lens NA", "Reference", "Setup", "Source",
+                      "File scope", "File lens", "Verified", "Notes"):
+            value = QLabel()
+            value.setTextFormat(Qt.PlainText)
+            value.setWordWrap(True)
+            value.setMinimumWidth(0)
+            self.values[title] = value
+            self.setup.addRow(QLabel(title, objectName="muted"), value)
+        layout.addLayout(self.setup)
+        self.warning = QLabel(objectName="warning")
+        self.warning.setWordWrap(True)
+        layout.addWidget(self.warning)
+        self.use_detected = QPushButton(objectName="action")
+        self.use_detected.clicked.connect(lambda: self.apply_profile(None, self.detected))
+        layout.addWidget(self.use_detected)
         layout.addWidget(QLabel("Pixel size", objectName="heading"))
         hint = QLabel("Enter the verified size of one pixel for this image.", objectName="muted")
         hint.setWordWrap(True)
@@ -102,6 +124,9 @@ class CalibrationEditor(QWidget):
         self.message.setTextFormat(Qt.PlainText)
         self.message.setWordWrap(True)
         layout.addWidget(self.message)
+        self.override = QPushButton("Confirm override", objectName="action")
+        self.override.clicked.connect(self.confirm_override)
+        layout.addWidget(self.override)
         self.next_button = QPushButton("Edit scale bar  →", objectName="action")
         layout.addWidget(self.next_button)
         self.x.textChanged.connect(self.validate)
@@ -127,12 +152,85 @@ class CalibrationEditor(QWidget):
             edit.blockSignals(True)
             edit.setText(format_length(value))
             edit.blockSignals(False)
-        if self.candidate is None:
+        if self.candidate is None and self.pending is None:
             self.validate()
+
+    def show_setup(self):
+        """Keep file evidence distinct from the configuration selected by the user."""
+        if not self.info:
+            return
+        info, profile = self.info, self.profile
+        meta = info.acquisition
+        rows = [
+            ("Facility", profile.facility if profile else ""),
+            ("Microscope", profile.instrument if profile else meta.instrument),
+            ("Objective", profile.objective if profile else meta.objective or
+             (meta.nominal + "×" if meta.nominal else "")),
+            ("Zoom", profile.zoom if profile else meta.zoom),
+            ("Image", f"{info.width} × {info.height} px"),
+        ]
+        if meta.device:
+            rows.append(("Device", meta.device))
+        if meta.binning:
+            rows.append(("Binning", meta.binning))
+        if meta.na:
+            rows.append(("Lens NA", meta.na.rstrip("0").rstrip(".") if "." in meta.na else meta.na))
+        if profile:
+            if profile.reference_size:
+                w, h = profile.reference_size
+                rows.append(("Reference", f"{w} × {h} px"))
+            rows.extend([("Setup", profile.configuration), ("Source", profile.source)])
+            if meta.instrument and profile.instrument != meta.instrument:
+                rows.append(("File scope", meta.instrument))
+            if meta.objective and profile.objective != meta.objective:
+                rows.append(("File lens", meta.objective))
+            if profile.verified_on:
+                rows.append(("Verified", profile.verified_on))
+            if profile.notes:
+                rows.append(("Notes", profile.notes))
+        fields = dict(rows)
+        for key, value in self.values.items():
+            value.setText(str(fields.get(key) or "—"))
+            self.setup.setRowVisible(value, key in fields)
+
+    def show_field(self, spacing):
+        """Physical extent of the current image only after calibration is selected."""
+        field = self.values["Field"]
+        self.setup.setRowVisible(field, spacing is not None)
+        if spacing is not None:
+            width = spacing.x * self.info.width
+            height = f"{spacing.y * self.info.height:.6g}" if spacing.y else "?"
+            field.setText(f"{width:.6g} × {height} µm")
+
+    def emit_choice(self, candidate, message):
+        # Manual/profile choices outside the existing agreement tolerance need
+        # their own confirmation. Invalidate any previously rendered layer first.
+        self.pending = None
+        if candidate and self.detected and Calibration((self.detected, candidate)).conflict:
+            self.pending = candidate
+            message = "Pixel size differs from OME. Confirm this override or use OME."
+            candidate = None
+        self.override.setVisible(self.pending is not None)
+        self.candidate = candidate if self.profile or candidate is self.detected else None
+        self.message.setText(message)
+        self.message.setStyleSheet("color: #73e3cc;" if candidate else "color: #f1be75;")
+        self.next_button.setEnabled(candidate is not None)
+        self.show_field(candidate.spacing if candidate else None)
+        self.spacing_changed.emit(candidate.spacing if candidate else None)
+
+    def confirm_override(self):
+        self.candidate = self.pending
+        self.pending = None
+        self.override.hide()
+        self.message.setText(f"Override confirmed · {self.candidate.source}")
+        self.next_button.setEnabled(True)
+        self.show_field(self.candidate.spacing)
+        self.spacing_changed.emit(self.candidate.spacing)
 
     def apply_profile(self, profile, candidate):
         """Show effective spacing without a transient mix of old and new axes."""
-        self.candidate = candidate
+        self.profile = profile
+        self.show_setup()
         size = candidate.spacing
         split = size.anisotropic is not False
         with QSignalBlocker(self.x), QSignalBlocker(self.y), QSignalBlocker(self.non_square):
@@ -145,12 +243,27 @@ class CalibrationEditor(QWidget):
         self.y.setPlaceholderText("Unknown" if size.y is None else "Required")
         history = {"unchanged": "Original sampling", "crop": "Crop without resizing",
                    "resize": "Resized full field", "crop_resize": "Resized crop"}
-        self.message.setText(f"Profile · {profile.name}\n{profile.source} · {history[candidate.history]}")
-        self.message.setStyleSheet("color: #73e3cc;")
-        self.next_button.setEnabled(True)
-        self.spacing_changed.emit(size)
+        message = (f"Profile · {profile.name}\n{history[candidate.history]}" if profile
+                   else "Using OME physical pixel size.")
+        self.emit_choice(candidate, message)
 
-    def reset_image(self):
+    def reset_image(self, info):
+        self.info = info
+        self.profile = None
+        self.show_setup()
+        meta = info.acquisition
+        self.detected = Candidate(info, meta.spacing, meta.source) if meta.spacing else None
+        self.use_detected.setVisible(self.detected is not None)
+        if self.detected:
+            size = meta.spacing
+            value = format_length(size.x)
+            if size.anisotropic:
+                value += f" × {format_length(size.y)}"
+            elif size.y is None:
+                value = "X " + value
+            self.use_detected.setText(f"Use OME · {value} µm/px")
+        self.warning.setText(meta.warning)
+        self.warning.setVisible(bool(meta.warning))
         # Do not briefly reuse one axis while clearing the other.
         self.x.clear()
         self.y.clear()
@@ -158,7 +271,9 @@ class CalibrationEditor(QWidget):
         self.validate()
 
     def validate(self):
-        self.candidate = None
+        if self.profile:
+            self.profile = None
+            self.show_setup()
         self.y.setPlaceholderText("Required")
         spacing = None
         try:
@@ -176,10 +291,8 @@ class CalibrationEditor(QWidget):
                 message += "\nNon-square pixels. The horizontal bar uses X."
         except ValueError as error:
             message = str(error)
-        self.message.setText(message)
-        self.message.setStyleSheet("color: #73e3cc;" if spacing else "color: #f1be75;")
-        self.next_button.setEnabled(spacing is not None)
-        self.spacing_changed.emit(spacing)
+        manual = Candidate(self.info, spacing, "Manual entry") if spacing else None
+        self.emit_choice(manual, message)
 
 
 def achromatic(rgba):

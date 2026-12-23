@@ -287,7 +287,7 @@ def test_calibration_units(window, editor):
 def test_one_pixel_size_or_separate_x_and_y(window, editor):
     calibration = window.calibration
     window.calibration_tab.click()
-    assert window.calibration_tab.text() == "Pixel size"
+    assert window.calibration_tab.text() == "Calibration"
     assert calibration.x_label.text() == "Pixel size" and not calibration.y.isVisible()
     # One size applies to both axes.
     calibration.x.setText("0.2")
