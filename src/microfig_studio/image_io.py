@@ -60,12 +60,15 @@ def _inspect(tiff: tif.TiffFile, path: Path) -> ImageInfo:
         else:
             reason = reason or "Incomplete or invalid TIFF resolution tags."
 
+    # When ResolutionUnit is omitted tifffile returns the integer default 2.
+    # With no resolution at all, write a unitless derivative, never guessed DPI.
+    unit = tif.RESUNIT(page.resolutionunit).name if resolution else "NONE"
     return ImageInfo(
         path=path, width=page.imagewidth, height=page.imagelength,
         channels=page.samplesperpixel, pages=len(tiff.pages),
         dtype=str(page.dtype), bits_per_sample=page.bitspersample,
         photometric=page.photometric.name, compression=page.compression.name,
-        axes=page.axes, resolution=resolution, resolution_unit=page.resolutionunit.name,
+        axes=page.axes, resolution=resolution, resolution_unit=unit,
         unsupported_reason=reason,
     )
 

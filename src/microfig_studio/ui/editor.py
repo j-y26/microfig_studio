@@ -2,7 +2,7 @@
 
 from math import floor, isfinite, log10
 
-from PySide6.QtCore import QSize, Signal
+from PySide6.QtCore import QSize, Signal, QSignalBlocker, Qt
 from PySide6.QtGui import QColor, QFontDatabase
 from PySide6.QtWidgets import (
     QAbstractSpinBox, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDoubleSpinBox,
@@ -70,6 +70,7 @@ class CalibrationEditor(QWidget):
         hint = QLabel("Enter the verified size of one pixel for this image.", objectName="muted")
         hint.setWordWrap(True)
         layout.addWidget(hint)
+        self.candidate = None
         self.unit = "µm"
         self.units = choices(["µm/px", "nm/px", "mm/px"])
         self.units.setToolTip("Switching the unit converts the entered values.")
@@ -98,6 +99,7 @@ class CalibrationEditor(QWidget):
         self.non_square.toggled.connect(self.split_axes)
 
         self.message = QLabel()
+        self.message.setTextFormat(Qt.PlainText)
         self.message.setWordWrap(True)
         layout.addWidget(self.message)
         self.next_button = QPushButton("Edit scale bar  →", objectName="action")
@@ -125,7 +127,28 @@ class CalibrationEditor(QWidget):
             edit.blockSignals(True)
             edit.setText(format_length(value))
             edit.blockSignals(False)
-        self.validate()
+        if self.candidate is None:
+            self.validate()
+
+    def apply_profile(self, profile, candidate):
+        """Show effective spacing without a transient mix of old and new axes."""
+        self.candidate = candidate
+        size = candidate.spacing
+        split = size.anisotropic is not False
+        with QSignalBlocker(self.x), QSignalBlocker(self.y), QSignalBlocker(self.non_square):
+            self.non_square.setChecked(split)
+            self.x_label.setText("X" if split else "Pixel size")
+            self.sizes.setRowVisible(1, split)
+            self.x.setText(format_length(convert_length(size.x, "µm", self.unit)))
+            self.y.setText(format_length(convert_length(size.y, "µm", self.unit))
+                           if split and size.y is not None else "")
+        self.y.setPlaceholderText("Unknown" if size.y is None else "Required")
+        history = {"unchanged": "Original sampling", "crop": "Crop without resizing",
+                   "resize": "Resized full field", "crop_resize": "Resized crop"}
+        self.message.setText(f"Profile · {profile.name}\n{profile.source} · {history[candidate.history]}")
+        self.message.setStyleSheet("color: #73e3cc;")
+        self.next_button.setEnabled(True)
+        self.spacing_changed.emit(size)
 
     def reset_image(self):
         # Do not briefly reuse one axis while clearing the other.
@@ -135,6 +158,8 @@ class CalibrationEditor(QWidget):
         self.validate()
 
     def validate(self):
+        self.candidate = None
+        self.y.setPlaceholderText("Required")
         spacing = None
         try:
             if not self.x.text().strip():
@@ -280,6 +305,7 @@ class ScaleBarEditor(QWidget):
         super().__init__()
         self.info = None
         self.spacing = None
+        self.candidate = None
         self.annotation = None
         self.unit = "µm"
         self.size_unit = "pt"
@@ -301,6 +327,7 @@ class ScaleBarEditor(QWidget):
         row.addWidget(self.units)
         layout.addLayout(row)
         self.message = QLabel()
+        self.message.setTextFormat(Qt.PlainText)
         self.message.setWordWrap(True)
         layout.addWidget(self.message)
 
@@ -389,8 +416,9 @@ class ScaleBarEditor(QWidget):
         self.info = info
         self.refresh()
 
-    def set_spacing(self, spacing: Spacing | None):
+    def set_spacing(self, spacing: Spacing | None, candidate=None):
         self.spacing = spacing
+        self.candidate = candidate
         self.refresh()
 
     def change_unit(self, unit):
@@ -430,6 +458,25 @@ class ScaleBarEditor(QWidget):
         self.updating = True
         self.show_size_unit(unit)
         self.set_sizes(values, previous)
+        self.updating = False
+        self.refresh()
+
+    def apply_style(self, style):
+        """Restore a complete visual preset without touching length or spacing."""
+        self.updating = True
+        self.size_unit = style.sizing
+        with QSignalBlocker(self.sizing):
+            self.sizing.setCurrentText(style.sizing)
+        self.show_size_unit(style.sizing)
+        for key, spin in self.sizes.items():
+            spin.setValue(getattr(style, key))
+        self.color.set_rgba(style.color)
+        self.back_color.set_rgba(style.background or BACKGROUND)
+        self.corner.set_index(CORNERS.index(style.corner))
+        self.label.setChecked(style.label)
+        self.bold.setChecked(style.bold)
+        self.backdrop.setChecked(style.background is not None)
+        self.family.setCurrentIndex(max(0, self.family.findText(style.font_family)))
         self.updating = False
         self.refresh()
 
@@ -483,7 +530,7 @@ class ScaleBarEditor(QWidget):
                 raise ValueError("Set the pixel size to preview and export.")
             if not self.visible_bar.isChecked():
                 raise ValueError("Bar hidden. Export is paused.")
-            calibration = Calibration((Candidate(self.info, self.spacing, "Manual entry"),))
+            calibration = Calibration((self.candidate or Candidate(self.info, self.spacing, "Manual entry"),))
             if self.length.text().strip():
                 length = number(self.length.text(), "length")
             else:

@@ -1,8 +1,9 @@
 """Single-image workspace. All operations are read-only with respect to the TIFF."""
 
+from dataclasses import replace
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QSize, QThread
+from PySide6.QtCore import Qt, QSize, QThread, QStandardPaths
 from PySide6.QtGui import QIcon, QShortcut
 from PySide6.QtWidgets import (
     QButtonGroup, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel,
@@ -12,8 +13,10 @@ from PySide6.QtWidgets import (
 
 from ..calibration import convert_length
 from ..image_io import load_image
+from ..profiles import Settings, decode, save
 from ..rendering import export, format_length
 from .editor import CalibrationEditor, ScaleBarEditor
+from .library import LibraryDialog, RecordDialog
 from .theme import STYLE, icon
 from .viewer import DEPTHS, Viewer, data_depth, intensity_limits, preview
 
@@ -70,11 +73,21 @@ class ExportJob(QThread):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self):
+    def __init__(self, settings_path=None):
         super().__init__()
         self.image = None
         self.job = None
-        self.output_folder = ""
+        config = QStandardPaths.writableLocation(QStandardPaths.AppConfigLocation)
+        self.settings_path = settings_path or Path(config) / "settings.json"
+        self.settings = Settings()
+        self.settings_error = ""
+        if self.settings_path.exists():
+            try:
+                self.settings = decode(self.settings_path.read_bytes())
+            except (ValueError, OSError) as error:
+                # Leave unknown versions and broken files intact, including on exit.
+                self.settings_error = f"{error}\nSettings are read-only. Check {self.settings_path}"
+        self.output_folder = self.settings.output_folder
         self.preview_note = ""
         self.limits = (0, 65535)  # Last applied 16-bit display range
         self.depth = 16  # Detected or chosen bits of the current 16-bit image
@@ -159,6 +172,10 @@ class MainWindow(QMainWindow):
         root.addWidget(footer)
         self.viewer.zoom_changed.connect(self.show_zoom)
         self.editor.changed.connect(self.update_annotation)
+        self.editor.apply_style(self.settings.appearance)
+        if self.settings_error:
+            self.status.setText("Settings unavailable")
+            self.status.setToolTip(self.settings_error)
         for key, action in [("Ctrl+O", self.choose), ("Ctrl+0", self.viewer.fit),
                             ("Ctrl+1", self.viewer.native), ("H", self.pan.click), ("B", self.edit_bar),
                             ("Z", self.magnifier.click), ("I", self.toggle_info),
@@ -169,6 +186,30 @@ class MainWindow(QMainWindow):
                 QShortcut(key, self.viewer, activated=action, context=Qt.WidgetShortcut)
             else:
                 QShortcut(key, self, activated=action)
+
+    def save_settings(self, settings):
+        try:
+            if self.settings_error:
+                raise ValueError(self.settings_error)
+            save(self.settings_path, settings)
+        except (ValueError, OSError) as error:
+            QMessageBox.warning(self, "Settings not saved", str(error))
+            return False
+        self.settings = settings
+        return True
+
+    def library_buttons(self, microscope):
+        row = QHBoxLayout()
+        browse = button("Profiles…" if microscope else "Presets…",
+                        "Search and manage saved entries",
+                        lambda: LibraryDialog(self, microscope).exec(), role="action")
+        create = button("Save as…", "Save a new entry from the current settings",
+                        lambda: RecordDialog(self, microscope).exec(), role="action")
+        if microscope:
+            self.save_profile = create
+        row.addWidget(browse)
+        row.addWidget(create)
+        return row
 
     def make_inspector(self):
         scroll = QScrollArea()
@@ -200,7 +241,11 @@ class MainWindow(QMainWindow):
         self.calibration.hide()
         layout.addWidget(self.calibration)
         self.editor = ScaleBarEditor()
-        self.calibration.spacing_changed.connect(self.editor.set_spacing)
+        self.calibration.layout().insertLayout(0, self.library_buttons(True))
+        appearance = self.editor.layout()
+        appearance.insertLayout(appearance.indexOf(self.editor.main), self.library_buttons(False))
+        self.calibration.spacing_changed.connect(
+            lambda spacing: self.editor.set_spacing(spacing, self.calibration.candidate))
         self.calibration.next_button.clicked.connect(self.edit_bar)
         self.editor.calibrate.clicked.connect(self.edit_calibration)
         self.editor.hide()
@@ -294,6 +339,7 @@ class MainWindow(QMainWindow):
 
     def update_annotation(self):
         patch, spacing = self.editor.annotation, self.editor.spacing
+        self.save_profile.setEnabled(spacing is not None)
         self.viewer.annotation = patch
         self.viewer.update()
         self.export_button.setEnabled(patch is not None and self.job is None)
@@ -306,7 +352,7 @@ class MainWindow(QMainWindow):
             unit = self.editor.unit
             length = format_length(convert_length(patch.geometry.requested_um, "µm", unit))
             status = f"{length} {unit}  ·  {patch.geometry.width_px} px"
-        self.status.setText(self.preview_note + status)
+        self.status.setText(self.preview_note + status if not self.settings_error else "Settings unavailable")
         self.status.setStyleSheet("color: #73e3cc;" if patch else "")
 
     def export_image(self, mode):
@@ -339,6 +385,13 @@ class MainWindow(QMainWindow):
             event.ignore()
             QMessageBox.information(self, "Export in progress", "Wait for export to finish before closing.")
         else:
+            if self.image is not None and not self.settings_error:
+                # Per-image measurements and bar lengths must never auto-apply.
+                settings = replace(self.settings, output_folder=self.output_folder)
+                style = self.editor.style_settings()
+                if style.color[3] and style.thickness and (not style.label or style.font_size):
+                    settings = replace(settings, appearance=style)
+                self.save_settings(settings)
             super().closeEvent(event)
 
     def show_zoom(self, factor, fitting):

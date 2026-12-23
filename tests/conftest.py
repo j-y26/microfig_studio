@@ -27,9 +27,9 @@ def qt():
 
 
 @pytest.fixture
-def window(qt):
+def window(qt, tmp_path):
     from microfig_studio.ui.main_window import MainWindow
-    widget = MainWindow()
+    widget = MainWindow(tmp_path / "config" / "settings.json")
     widget.show()
     qt.processEvents()
     yield widget

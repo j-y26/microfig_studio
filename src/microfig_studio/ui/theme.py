@@ -8,7 +8,7 @@ from PySide6.QtSvg import QSvgRenderer
 
 STYLE = """
 QWidget { color: #e9eef3; font-size: 14px; }
-QMainWindow, QMessageBox { background: #14171c; }
+QMainWindow, QDialog, QMessageBox { background: #14171c; }
 QFrame#header, QFrame#tools, QScrollArea, QWidget#panel { background: #191d23; }
 #header { border-bottom: 1px solid #30363e; }
 #tools { border-right: 1px solid #30363e; }
@@ -47,9 +47,11 @@ QCheckBox { spacing: 8px; }
 QCheckBox::indicator { width: 15px; height: 15px; border: 1px solid #627589; border-radius: 4px; }
 QCheckBox::indicator:checked { background: #73e3cc; border-color: #73e3cc; image: url("CHECK"); }
 QCheckBox::indicator:hover { border-color: #73e3cc; }
+QListWidget::item { padding: 6px; }
+QListWidget::item:selected { background: #203d3e; color: #73e3cc; }
 QLineEdit:focus, QComboBox:focus { border-color: #73e3cc; }
 QDoubleSpinBox:disabled { color: #798492; }
-QLineEdit, QComboBox, QDoubleSpinBox, QSpinBox { background: #101317; padding: 4px 6px; border: 1px solid #30363e; border-radius: 5px; }
+QListWidget, QLineEdit, QComboBox, QDoubleSpinBox, QSpinBox { background: #101317; padding: 4px 6px; border: 1px solid #30363e; border-radius: 5px; }
 QDoubleSpinBox:focus, QSpinBox:focus { border-color: #73e3cc; }
 QToolTip { color: #e9eef3; background: #22272f; border: 1px solid #30363e; }
 """.replace("CHECK", Path(__file__).with_name("check.svg").as_posix())

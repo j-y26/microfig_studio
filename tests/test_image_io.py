@@ -134,3 +134,22 @@ def test_late_collision(paths, gradient, monkeypatch):
     with pytest.raises(FileExistsError):
         save_tiff(load_image(source), output)
     assert output.read_bytes() == b"another export"
+
+
+def test_missing_resolution_tags(paths):
+    """Model flat Deflate RGB files whose directories omit all three print tags."""
+    source, output = paths
+    pixels = np.arange(480, dtype="uint8").reshape(10, 16, 3)
+    tif.imwrite(source, pixels, photometric="rgb", compression="deflate", byteorder="<")
+    # Relabel the three entries as private tags in this temporary fixture only.
+    with tif.TiffFile(source) as f:
+        offsets = [f.pages[0].tags[tag].offset for tag in (282, 283, 296)]
+    with source.open("r+b") as stream:
+        for index, offset in enumerate(offsets):
+            stream.seek(offset)
+            stream.write((65000 + index).to_bytes(2, "little"))
+    image = load_image(source)
+    assert image.info.resolution is None and image.info.resolution_unit == "NONE"
+    assert image.info.spacing_x_um is None
+    save_tiff(image, output)
+    np.testing.assert_array_equal(tif.imread(output), pixels, strict=True)

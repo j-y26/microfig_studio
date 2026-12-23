@@ -93,9 +93,39 @@ temporarily pause the interface.
    A white bar at 65535 can change auto-scaling in external 16-bit viewers.
 
 Switching tabs keeps the preview and settings intact. Appearance never
-changes the pixel size. Pixel size and length reset on each successful open. Appearance and the
-last successful output folder last for this session only. No microscope
-profiles are inferred from TIFF resolution, names or image dimensions.
+changes the pixel size. Pixel size and length reset on each successful open.
+No microscope profiles are inferred from TIFF resolution, names or dimensions.
+
+## Reuse microscope profiles and appearance presets
+
+With an image open, use the two independent libraries in the right inspector.
+
+- **Pixel size → Save as…** records the current spacing and reference dimensions.
+  Give the setup a unique name, describe the acquisition and enter the source
+  of the verified calibration. Zoom is descriptive. Use a separate record for
+  each configuration that changes spatial sampling.
+- **Profiles…** searches by name, instrument, objective, setup or notes. Review
+  the setup, then confirm original sampling, an unresampled crop, a full-field
+  resize or a resized crop. The last option needs the crop dimensions before
+  resizing, entered as width × height. If sampling is uncertain, leave the
+  profile unapplied. The last profile is highlighted only.
+- **Scale bar → Save as…** stores the current appearance including size units
+  and panel width. **Presets…** applies it without changing length or spacing.
+  Grayscale conversion affects the displayed colors, leaving saved presets intact.
+- Use **Edit** to rename or update metadata. Tick the option to replace values
+  with the current inspector settings. Duplicate creates an independent record.
+  Archived items can be restored from **Show archived only**.
+- Each library has separate JSON export and import. Exports include archived
+  entries and any notes. They omit local preferences and image data. Identical
+  records are skipped. Conflicting records are copied with unique IDs or names.
+
+Library changes are saved immediately. Closing the window saves the appearance
+and last successful output directory. Qt stores versioned `settings.json` in
+the per-user application configuration directory (typically
+`~/.config/MicroFig Studio/` on Linux). `settings.bak` holds the previous version.
+If settings cannot be read, the application leaves them untouched and opens
+with defaults. Close the app and preserve the invalid file before restoring
+a known-good backup.
 
 ## Inspect and copy one image
 
@@ -202,7 +232,8 @@ png, tiff = export(image, annotation, "exports", mode="both")
 | Uncompressed and Deflate without prediction | Synthetic round trips passed |
 | Multipage, pyramids, separate channels, alpha, MINISWHITE, palette, signed or floating point, rotated or mirrored, OME and ImageJ | Unsupported |
 | Other compression schemes or predictors | Unsupported |
-| Actual microscope exports, very large files and tiled inputs | Untested |
+| INFINITY phase-contrast RGB TIFF, 1600 × 1200, Deflate, no resolution tags | Three real exports opened and round-tripped. Specimen spacing unknown. |
+| Other microscope exports, very large files and tiled inputs | Untested |
 
 The writer creates an uncompressed TIFF and decodes it again to verify
 sample values, dimensions, depth, photometric interpretation, resolution
