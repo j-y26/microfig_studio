@@ -1,0 +1,152 @@
+"""Synthetic files that mimic how much, or how little, real exports identify themselves."""
+
+from dataclasses import replace
+import json
+
+import numpy as np
+import pytest
+import tifffile as tif
+from test_metadata import write_ome
+
+from microfig_studio.calibration import CalibrationProfile, Spacing
+from microfig_studio.image_io import inspect_image
+from microfig_studio.matching import contradictions, find, fingerprint
+from microfig_studio.profiles import Preset, Settings, decode, encode
+from microfig_studio.rendering import Style
+
+
+def write_tag(path, um, size=64, **tags):
+    """A scanner export that records its sampling only in the resolution tag."""
+    tif.imwrite(path, np.zeros((size, size), "u1"), resolution=(10000 / um, 10000 / um),
+                resolutionunit="CENTIMETER", metadata=None, **tags)
+    return inspect_image(path)
+
+
+def write_camera(path, size=64):
+    tif.imwrite(path, np.zeros((size, size), "u1"), metadata=None,
+                extratags=[(271, "s", 0, "Maker", True), (272, "s", 0, "Cam-1", True)])
+    return inspect_image(path)
+
+
+def saved(info, name="Saved", spacing=None):
+    return CalibrationProfile(name, "Test", spacing or Spacing(0.5, 0.5), "Test",
+                              (info.width, info.height), fingerprint=fingerprint(info))
+
+
+def test_resolution_tag_only_recognises(paths):
+    low = write_tag(paths[0], 1.13636)
+    ten = saved(low, "10x", Spacing(1.14, 1.14))
+    assert find([ten], low).exact == (ten,)
+    # The verified size stays the user's, and the tag never becomes a spacing.
+    assert low.acquisition.spacing is None and ten.spacing == Spacing(1.14, 1.14)
+    high = write_tag(paths[0], 0.1351)
+    assert find([ten], high) == ((), ())
+    assert "sampling" in " ".join(contradictions(ten, high))
+
+
+@pytest.mark.parametrize("dpi", [72, 300, 1200])
+def test_print_dpi_is_not_evidence(paths, dpi):
+    tif.imwrite(paths[0], np.zeros((64, 64), "u1"), resolution=(dpi, dpi), resolutionunit="INCH")
+    info = inspect_image(paths[0])
+    assert fingerprint(info).sampling is None
+    assert find([saved(info)], info) == ((), ())
+
+
+def test_camera_alone_is_never_exact(paths):
+    info = write_camera(paths[0])
+    only = saved(info, "4x")
+    assert find([only], info) == ((), (only,))
+    other = replace(only, name="20x", profile_id="other")
+    assert find([only, other], info).possible == (only, other)
+    assert not contradictions(only, info)
+
+
+def test_ome_fields_and_size(paths):
+    write_ome(paths[0], 'PhysicalSizeX="0.2" PhysicalSizeY="0.2"')
+    info = inspect_image(paths[0])
+    profile = saved(info)
+    assert find([profile], info).exact == (profile,)
+    # Small recalibrations remain the same setup. Larger ones do not.
+    near = replace(profile, fingerprint=replace(profile.fingerprint, sampling=Spacing(0.201, 0.201)))
+    far = replace(profile, fingerprint=replace(profile.fingerprint, sampling=Spacing(0.21, 0.21)))
+    assert find([near], info).exact and find([far], info) == ((), ())
+    lens = replace(profile, fingerprint=replace(profile.fingerprint, objective="Test 40x"))
+    assert find([lens], info) == ((), ()) and "objective" in contradictions(lens, info)[0]
+    # A different size needs the crop or resize question.
+    cropped = replace(info, width=100)
+    assert find([profile], cropped) == ((), (profile,))
+    # Metadata stripped by re-export weakens an exact match, never contradicts it.
+    stripped = replace(profile, fingerprint=replace(profile.fingerprint, zoom="2"))
+    assert find([stripped], info) == ((), (stripped,))
+
+
+def test_resized_file_may_keep_or_update_its_tag(paths):
+    profile = saved(write_tag(paths[0], 0.2, 64))
+    for um in (0.2, 0.4):
+        info = write_tag(paths[0], um, 32)
+        candidate = profile.for_image(info, history="resize")
+        assert not contradictions(profile, info, candidate)
+    info = write_tag(paths[0], 0.4, 32)
+    assert contradictions(profile, info, profile.for_image(info, history="crop"))
+
+
+def test_fingerprint_round_trip_and_validation(paths):
+    profile = saved(write_tag(paths[0], 0.2))
+    raw = encode(Settings().put(profile))
+    assert decode(raw).profiles == (profile,)
+    data = json.loads(raw)
+    for key, value in (("device", 4), ("size", [1]), ("sampling", {"x": -1, "y": 1})):
+        bad = json.loads(raw)
+        bad["profiles"][0]["fingerprint"][key] = value
+        with pytest.raises(ValueError):
+            decode(json.dumps(bad).encode())
+    del data["profiles"][0]["fingerprint"]
+    assert decode(json.dumps(data).encode()).profiles[0].fingerprint is None
+
+
+def test_open_applies_only_a_unique_exact_match(window, paths):
+    info = write_tag(paths[0], 0.2)
+    profile = saved(info, spacing=Spacing(0.2, 0.2))
+    window.settings = Settings().put(profile)
+    assert window.open_path(paths[0])
+    assert window.editor.spacing == Spacing(0.2, 0.2)
+    assert window.calibration.profile == profile and window.export_button.isEnabled()
+    window.settings = window.settings.toggle_archive(profile)
+    assert window.open_path(paths[0]) and window.editor.spacing is None
+    window.settings = Settings().put(profile).put(replace(profile, name="Twin", profile_id="twin"))
+    assert window.open_path(paths[0]) and window.editor.spacing is None
+    write_camera(paths[0])
+    window.settings = Settings().put(saved(inspect_image(paths[0])))
+    assert window.open_path(paths[0]) and window.editor.spacing is None
+
+
+def test_contradiction_blocks_export_until_confirmed(window, paths):
+    ten = saved(write_tag(paths[0], 1.13636), "10x", Spacing(1.13636, 1.13636))
+    write_tag(paths[0], 0.1351)
+    assert window.open_path(paths[0])
+    panel = window.calibration
+    panel.apply_profile(ten, ten.for_image(window.image.info, history="unchanged"))
+    assert panel.pending and not window.export_button.isEnabled()
+    assert "sampling" in panel.message.text()
+    panel.override.click()
+    assert window.editor.spacing == ten.spacing and window.export_button.isEnabled()
+
+
+def test_match_brings_its_preset(window, paths):
+    info = write_tag(paths[0], 0.2)
+    preset = Preset("Black 2 µm", Style(color=(0, 0, 0, 255), label=True), 2)
+    profile = replace(saved(info, spacing=Spacing(0.2, 0.2)), preset_id=preset.profile_id)
+    window.settings = Settings().put(preset).put(profile)
+    assert window.open_path(paths[0])
+    assert window.editor.style_settings().color == (0, 0, 0, 255)
+    assert window.editor.length.text() == "2"
+    assert window.editor.annotation.geometry.width_px == 10
+    # A length wider than the image reports the problem instead of exporting.
+    window.settings = window.settings.put(replace(preset, length=2, unit="mm"))
+    assert window.open_path(paths[0])
+    assert window.editor.unit == "mm" and not window.export_button.isEnabled()
+    assert "exceeds" in window.editor.message.text()
+    # A missing preset leaves the current look alone.
+    window.settings = Settings().put(profile)
+    assert window.open_path(paths[0]) and window.export_button.isEnabled()
+    assert window.editor.length.text() == "" and window.editor.label.isChecked()
