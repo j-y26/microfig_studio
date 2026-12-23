@@ -97,6 +97,27 @@ class Candidate:
 
 
 @dataclass(frozen=True)
+class Fingerprint:
+    """What a file says about its acquisition. Recognises a saved setup, never sets a size."""
+
+    instrument: str = ""
+    device: str = ""
+    objective: str = ""
+    binning: str = ""
+    zoom: str = ""
+    sampling: Spacing | None = None
+    size: Size = (1, 1)
+
+    def __post_init__(self):
+        if not all(isinstance(s, str) for s in (self.instrument, self.device, self.objective,
+                                                self.binning, self.zoom)):
+            raise ValueError("Fingerprint fields must be text.")
+        if self.sampling is not None and not isinstance(self.sampling, Spacing):
+            raise ValueError("Invalid fingerprint sampling.")
+        _size(self.size)
+
+
+@dataclass(frozen=True)
 class CalibrationProfile:
     """A fixed, independently verified acquisition setup. Zoom is descriptive."""
 
@@ -111,11 +132,13 @@ class CalibrationProfile:
     zoom: float | None = None
     verified_on: date | None = None
     notes: str = ""
+    fingerprint: Fingerprint | None = None
+    preset_id: str = ""  # Default appearance, never part of the calibration itself
     profile_id: str = field(default_factory=lambda: str(uuid4()))
 
     def __post_init__(self):
-        if not all(s.strip() for s in (self.name, self.configuration, self.source, self.profile_id)):
-            raise ValueError("Profile requires an ID, name, configuration and source.")
+        if not all(s.strip() for s in (self.name, self.source, self.profile_id)):
+            raise ValueError("Profile requires an ID, name and source.")
         if not isinstance(self.spacing, Spacing):
             raise ValueError("Profile requires verified spacing.")
         if self.reference_size is not None:
@@ -144,7 +167,7 @@ class CalibrationProfile:
         crop = crop_size if history == "crop_resize" else current
         if history in ("crop", "crop_resize") and reference:
             if crop[0] > reference[0] or crop[1] > reference[1]:
-                raise ValueError("Crop exceeds the reference dimensions.")
+                raise ValueError("Crop exceeds the reference dimensions. Save a separate profile for this scan size.")
 
         spacing = self.spacing
         if history in ("resize", "crop_resize"):

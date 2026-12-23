@@ -90,16 +90,16 @@ def test_library_hierarchy_and_name_scope(window, paths):
             (512, 512), facility=facility, instrument=instrument, zoom=1.25))
     window.settings = decode(encode(settings))
     browser = LibraryDialog(window, True)
-    assert browser.list.count() == 1
-    assert browser.facility.count() == 2 and browser.instrument.count() == 2
-    browser.history.setCurrentIndex(1)
-    browser.instrument.setCurrentText("Beta")
-    assert browser.item.instrument == "Beta" and not browser.apply_button.isEnabled()
-    browser.facility.setCurrentText("South")
-    assert browser.instrument.count() == 1 and browser.item.facility == "South"
+    tree = browser.tree
+    places = [tree.topLevelItem(i) for i in range(tree.topLevelItemCount())]
+    assert [p.text(0) for p in places] == ["North", "South"]
+    assert [places[0].child(i).text(0) for i in range(2)] == ["Alpha", "Beta"]
+    assert "1.25" in places[1].child(0).child(0).text(0)
+    # Nothing identifies this file, so no profile is preselected.
+    assert browser.item is None and not browser.apply_button.isEnabled()
     browser.search.setText("Beta")
-    assert browser.item.facility == "North"
-    assert "1.25" in browser.list.item(0).text()
+    assert browser.item.facility == "North" and browser.item.instrument == "Beta"
+    assert browser.apply_button.isEnabled() and browser.history.isHidden()
 
 
 @pytest.mark.parametrize("width", [512, 1024, 2048])

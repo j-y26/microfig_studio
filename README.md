@@ -70,8 +70,9 @@ temporarily pause the interface.
 ## Edit and export a scale bar
 
 1. Open a TIFF and choose **Calibration** in the right inspector.
-2. Review the acquisition details. Choose **Use OME** to confirm a detected
-   physical pixel size, apply a verified profile, or enter spacing in nm/px,
+2. A saved profile that matches the file applies itself, together with its scale
+   bar preset. Otherwise choose **Use OME** to confirm a detected physical pixel
+   size, pick a profile, or enter spacing in nm/px,
    µm/px or mm/px. Switching the unit converts the entry. One value applies
    to both X and Y. Tick **Non-square pixels** only if they differ, then enter
    X and Y separately. The horizontal bar always uses X.
@@ -94,14 +95,14 @@ temporarily pause the interface.
    A white bar at 65535 can change auto-scaling in external 16-bit viewers.
 
 Switching tabs keeps the preview and settings intact. Appearance never
-changes the pixel size. Pixel size and length reset on each successful open.
-No microscope profiles are inferred from TIFF resolution, names or dimensions.
+changes the pixel size. Pixel size and length reset on each successful open,
+before any matching profile is applied.
 
 ## Calibration evidence
 
-The **Calibration** tab shows microscope and objective metadata linked to
-the open image, scan zoom, pixel dimensions, binning and available device
-information. A dash means the information is missing. Field width and height
+The **Calibration** tab lists the microscope, objective, zoom, image size, field,
+camera and binning of the open image. **More details** holds lens NA and the
+profile's source and notes. A dash means the information is missing. Field width and height
 are computed from the current image dimensions and accepted X/Y spacing.
 
 For supported single-plane OME RGB images, physical pixel sizes in nm, µm or
@@ -113,8 +114,8 @@ axis requires confirmation. Inspect warnings about inconsistent lens metadata.
 
 Only verified instrument-specific mappings may supplement OME. No such
 mapping is enabled yet. Generic TIFF make/model can identify a camera alone.
-TIFF resolution, filenames and scan dimensions cannot establish a microscope
-or pixel size. Separate configurations can describe different scan widths,
+TIFF resolution, filenames and scan dimensions never set a pixel size. The TIFF
+resolution only helps to recognise a profile you saved (see below). Separate configurations can describe different scan widths,
 fields of view, zoom factors or export histories.
 
 Run the optional local audit on a private folder after installation with
@@ -125,37 +126,70 @@ created by the audit.
 
 ## Reuse microscope profiles and appearance presets
 
-With an image open, use the two independent libraries in the right inspector.
+### Save a profile once
 
-- **Calibration → Save as…** records the current spacing and reference dimensions.
-  Give the setup a unique name, describe the acquisition and enter the source
-  of the verified calibration. Zoom is descriptive. Use a separate record for
-  each configuration that changes spatial sampling.
-- **Profiles…** groups configurations by facility, then microscope. Unassigned
-  entries stay accessible. The same configuration name can occur on different
-  instruments. Search across groups by name, instrument, objective, setup or
-  notes. Review
-  the setup, then confirm original sampling, an unresampled crop, a full-field
-  resize or a resized crop. The last option needs the crop dimensions before
-  resizing, entered as width × height. If sampling is uncertain, leave the
-  profile unapplied. The last profile is highlighted only.
-- **Scale bar → Save as…** stores the current appearance including size units
-  and panel width. **Presets…** applies it without changing length or spacing.
-  Grayscale conversion affects the displayed colors, leaving saved presets intact.
-- Use **Edit** to rename or update metadata. Tick the option to replace values
-  with the current inspector settings. Duplicate creates an independent record.
-  Archived items can be restored from **Show archived only**.
-- Each library has separate JSON export and import. Exports include archived
-  entries and any notes. They omit local preferences and image data. Identical
-  records are skipped. Conflicting records are copied with unique IDs or names.
+Open an image, set its verified pixel size, adjust the scale bar, then choose
+**Calibration → Save as profile…**. Enter the microscope and objective if the file
+does not name them, and pick a scale bar preset. **New from current scale bar**
+saves the look on screen, plus the bar length if you typed one. **More** holds
+facility, setup, size source, date and notes. Save one profile for each
+configuration that changes the sampling. On a scanning microscope one objective
+can produce 512, 1024 or 2048 pixel images, square or not, at any zoom. The
+suggested name therefore includes the image size, and the zoom if you enter it.
 
-Library changes are saved immediately. Closing the window saves the appearance
-and last successful output directory. Qt stores versioned `settings.json` in
-the per-user application configuration directory (typically
-`~/.config/MicroFig Studio/` on Linux). `settings.bak` holds the previous version.
-If settings cannot be read, the application leaves them untouched and opens
-with defaults. Close the app and preserve the invalid file before restoring
-a known-good backup.
+A warning appears when the pixel size disagrees with the file. Check it, because
+the profile will apply itself to later images.
+
+### What happens when you open an image
+
+A profile remembers what its file recorded: microscope, camera, objective, binning,
+zoom, file sampling and image size. File sampling is the OME pixel size, or the TIFF
+resolution when finer than 10 µm/px. Coarser values such as 300 dpi are ignored.
+The profile always supplies the pixel size.
+
+| The card shows | Meaning |
+| --- | --- |
+| ✓ and a profile name | Exactly one profile matched every recorded fact. It is applied with its preset. |
+| Which setup is this? | Several profiles fit, the file only names the camera, or the image size differs. Pick one. |
+| Which setup is this? Same field of view, but another size | The file's sampling shows a saved field at another pixel count. One click applies the profile with its pixel size recalculated. Choose **Save as new…** to have this scan size apply itself next time. |
+| No saved profile fits | Set the pixel size, then save a profile. |
+| A name in amber | The file contradicts the profile, or its OME pixel size differs by more than 1%. Export is blocked until you confirm. |
+
+A camera alone never selects a profile, because it cannot reveal the objective.
+Such files cannot be checked for a wrong choice either. If the image size differs
+and the file cannot show why, state whether it covers a smaller area at the same
+pixel size, the same field at another pixel count, or a resized crop. A crop
+resized back to the original dimensions cannot be detected, so enter its pixel
+size by hand.
+
+### Manage and share
+
+- **Browse…** or **Change…** opens the library, grouped by facility and microscope
+  with fitting profiles first. Search covers names, objectives, setups and notes.
+- **Edit…** changes a record without altering the open image's pixel size or look.
+  Archived items are hidden, and return from **Library → Show archived only**.
+- **Scale bar → Presets…** manages looks. A preset without a length suggests one
+  for each image. Presets never change the pixel size.
+- **Library → Export selected…** writes a profile with its preset to share.
+  **Export all…** includes archived entries and notes. No local folders or image
+  data are included. **Import…** accepts either kind of file, skips identical
+  records and never replaces yours. Conflicts arrive as numbered copies.
+
+### Where it is stored
+
+Each computer account has its own library, saved immediately in the per-user
+application configuration directory. **Library → Open folder** shows it
+(typically `%LOCALAPPDATA%\MicroFig Studio` on Windows and
+`~/.config/MicroFig Studio` on Linux). Windows and WSL keep separate libraries.
+
+| File | Contents |
+| --- | --- |
+| `library.json` | Profiles and presets, in the same format as an export |
+| `settings.json` | Last appearance and output folder, saved on closing |
+| `*.bak` | The previous version of each |
+
+If either file cannot be read, both are left untouched and nothing is saved until
+it is repaired. Close the app and keep the damaged file before restoring a backup.
 
 ## Inspect and copy one image
 
@@ -209,8 +243,7 @@ print(bar.width_px, bar.effective_um)  # 308 pixels, 50.05 µm
   raster width or a requested length beyond the image blocks calculation.
   Review the effective length, especially for short bars. Rendering checks
   margins, label outlines, padding and bar bounds together.
-- Profiles and decisions are in memory only. Calculations do not modify
-  the original image, TIFF tags or the Step 1 copy writer.
+- Calculations do not modify the original image or its TIFF tags.
 
 ## Render and export
 

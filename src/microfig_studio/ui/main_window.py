@@ -13,10 +13,12 @@ from PySide6.QtWidgets import (
 
 from ..calibration import convert_length
 from ..image_io import load_image
-from ..profiles import Settings, decode, save
+from ..matching import Matches, find, rescanned
+from ..profiles import load, save
 from ..rendering import export, format_length
 from .editor import CalibrationEditor, ScaleBarEditor
 from .library import LibraryDialog, RecordDialog
+from .profile_card import ProfileCard
 from .theme import STYLE, icon
 from .viewer import DEPTHS, Viewer, data_depth, intensity_limits, preview
 
@@ -77,16 +79,12 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.image = None
         self.job = None
+        self.matches = Matches()
         config = QStandardPaths.writableLocation(QStandardPaths.AppConfigLocation)
         self.settings_path = settings_path or Path(config) / "settings.json"
-        self.settings = Settings()
-        self.settings_error = ""
-        if self.settings_path.exists():
-            try:
-                self.settings = decode(self.settings_path.read_bytes())
-            except (ValueError, OSError) as error:
-                # Leave unknown versions and broken files intact, including on exit.
-                self.settings_error = f"{error}\nSettings are read-only. Check {self.settings_path}"
+        self.settings, error = load(self.settings_path)
+        # Leave unknown versions and broken files intact, including on exit.
+        self.settings_error = f"{error}\nSettings and library are read-only." if error else ""
         self.output_folder = self.settings.output_folder
         self.preview_note = ""
         self.limits = (0, 65535)  # Last applied 16-bit display range
@@ -198,17 +196,12 @@ class MainWindow(QMainWindow):
         self.settings = settings
         return True
 
-    def library_buttons(self, microscope):
+    def preset_buttons(self):
         row = QHBoxLayout()
-        browse = button("Profiles…" if microscope else "Presets…",
-                        "Search and manage saved entries",
-                        lambda: LibraryDialog(self, microscope).exec(), role="action")
-        create = button("Save as…", "Save a new entry from the current settings",
-                        lambda: RecordDialog(self, microscope).exec(), role="action")
-        if microscope:
-            self.save_profile = create
-        row.addWidget(browse)
-        row.addWidget(create)
+        row.addWidget(button("Presets…", "Search and manage saved looks",
+                             lambda: LibraryDialog(self, False).exec(), role="action"))
+        row.addWidget(button("Save as…", "Save the current look as a preset",
+                             lambda: RecordDialog(self, False).exec(), role="action"))
         return row
 
     def make_inspector(self):
@@ -241,11 +234,16 @@ class MainWindow(QMainWindow):
         self.calibration.hide()
         layout.addWidget(self.calibration)
         self.editor = ScaleBarEditor()
-        self.calibration.layout().insertLayout(0, self.library_buttons(True))
+        self.card = ProfileCard()
+        self.card.browse.clicked.connect(lambda: LibraryDialog(self, True).exec())
+        self.card.save.clicked.connect(lambda: RecordDialog(self, True).exec())
+        self.card.chosen.connect(self.choose_profile)
+        self.calibration.layout().insertWidget(0, self.card)
         appearance = self.editor.layout()
-        appearance.insertLayout(appearance.indexOf(self.editor.main), self.library_buttons(False))
+        appearance.insertLayout(appearance.indexOf(self.editor.main), self.preset_buttons())
         self.calibration.spacing_changed.connect(
             lambda spacing: self.editor.set_spacing(spacing, self.calibration.candidate))
+        self.calibration.spacing_changed.connect(self.show_profile)
         self.calibration.next_button.clicked.connect(self.edit_bar)
         self.editor.calibrate.clicked.connect(self.edit_calibration)
         self.editor.hide()
@@ -339,19 +337,26 @@ class MainWindow(QMainWindow):
 
     def update_annotation(self):
         patch, spacing = self.editor.annotation, self.editor.spacing
-        self.save_profile.setEnabled(spacing is not None)
         self.viewer.annotation = patch
         self.viewer.update()
         self.export_button.setEnabled(patch is not None and self.job is None)
         self.export_button.setToolTip("Export the visible scale bar" if patch else
                                       "Set a valid scale bar before exporting")
         status = "Pixel size not set"
+        if self.matches.exact or self.matches.possible:
+            status = "Choose a profile"
+        if self.calibration.pending:
+            status = "Confirm calibration"
         if spacing:
             status = "Bar hidden" if not self.editor.visible_bar.isChecked() else "Check scale bar"
         if patch:
             unit = self.editor.unit
             length = format_length(convert_length(patch.geometry.requested_um, "µm", unit))
             status = f"{length} {unit}  ·  {patch.geometry.width_px} px"
+            if self.calibration.profile:
+                name = self.status.fontMetrics().elidedText(
+                    self.calibration.profile.name, Qt.ElideMiddle, 240)
+                status = f"{name}  ·  {status}"
         self.status.setText(self.preview_note + status if not self.settings_error else "Settings unavailable")
         self.status.setStyleSheet("color: #73e3cc;" if patch else "")
 
@@ -450,8 +455,10 @@ class MainWindow(QMainWindow):
             self.limits, self.depth = limits, depth
             self.depth_choice.setCurrentIndex(DEPTHS.index(depth))
         self.preview_note = self.range_note() if deep else ""
+        self.matches = Matches()
         self.editor.reset_image(info)
         self.calibration.reset_image(info)
+        self.match_profile()
         self.properties.setVisible(self.info_tab.isChecked())
         dims = f"{info.width} × {info.height} px"
         channels = "RGB" if info.channels == 3 else "Grayscale"
@@ -471,6 +478,61 @@ class MainWindow(QMainWindow):
             self.high.setValue(limits[1])
         self.viewer.setFocus()
         return True
+
+    def match_profile(self):
+        """Apply a profile only when one saved setup matches everything the file records."""
+        self.find_matches()
+        if len(self.matches.exact) == 1:
+            self.choose_profile(self.matches.exact[0])
+
+    def find_matches(self):
+        saved = [p for p in self.settings.profiles if p.profile_id not in self.settings.archived]
+        self.matches = find(saved, self.image.info)
+        self.show_profile()
+        self.update_annotation()
+
+    def show_profile(self, *_):
+        if self.image is None:
+            return
+        panel = self.calibration
+        self.card.refresh(
+            self.image.info, self.matches, panel.profile,
+            self.settings.preset(panel.profile) if panel.profile else None,
+            panel.pending or panel.candidate, pending=panel.pending is not None,
+            spacing=self.editor.spacing, saved=bool(self.settings.profiles))
+
+    def choose_profile(self, profile):
+        """Ask how the image relates to the setup only when the file cannot tell."""
+        info = self.image.info
+        if profile.reference_size in (None, (info.width, info.height)):
+            self.use_profile(profile, profile.for_image(info, history="unchanged"))
+        elif rescanned(profile, info):
+            self.use_profile(profile, profile.for_image(info, history="resize"))
+        else:
+            LibraryDialog(self, True, profile).exec()
+
+    def use_profile(self, profile, candidate):
+        """Apply the measurement and its default look together."""
+        preset = self.settings.preset(profile)
+        if preset:
+            self.editor.apply_preset(preset)
+        self.calibration.apply_profile(profile, candidate)
+        self.settings = replace(self.settings, last_profile=profile.profile_id)
+
+    def profile_saved(self, profile, new):
+        """Use a new profile for the image it came from. Edits keep the look and measurement."""
+        panel, info = self.calibration, self.image.info
+        applied = panel.profile and panel.profile.profile_id == profile.profile_id
+        if self.editor.spacing == profile.spacing and (applied or new) \
+                and profile.reference_size == (info.width, info.height):
+            candidate = profile.for_image(info, history="unchanged")
+            if applied:
+                panel.apply_profile(profile, candidate)
+            else:
+                self.use_profile(profile, candidate)
+            if panel.pending:
+                panel.confirm_override()  # This spacing was already accepted for this image
+        self.find_matches()
 
     def fit_intensity(self):
         self.display(*intensity_limits(self.image))

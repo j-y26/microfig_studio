@@ -61,8 +61,8 @@ def test_unverified_or_missing(image, profile):
         Candidate(image, Spacing(1), " ")
     with pytest.raises(ValueError, match="orientation"):
         Candidate(replace(image, unsupported_reason="orientation"), Spacing(1), "manual")
-    with pytest.raises(ValueError, match="configuration"):
-        replace(profile, configuration="")
+    with pytest.raises(ValueError, match="source"):
+        replace(profile, source="")
     with pytest.raises(ValueError, match="Zoom"):
         replace(profile, zoom=0)
     with pytest.raises(ValueError, match="nm"):

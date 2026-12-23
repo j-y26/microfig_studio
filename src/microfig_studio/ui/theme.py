@@ -25,6 +25,10 @@ QLabel#muted { color: #a2aebb; }
 QLabel#warning { color: #f1be75; }
 QPushButton#tab { padding: 3px; }
 QPushButton#tab:checked { background: transparent; border-radius: 0; color: #73e3cc; border-bottom: 2px solid #73e3cc; }
+QFrame#card { background: #22272f; border: 1px solid #30363e; border-radius: 8px; }
+#card QPushButton#action { background: #29313b; border-color: #3a434e; }
+#card QPushButton#action:hover { border-color: #73e3cc; }
+#card QPushButton#action:focus { border-color: #73e3cc; }
 QFrame#rule { background: #30363e; }
 QPushButton { color: #e9eef3; border: 1px solid transparent; padding: 6px; border-radius: 6px; }
 QPushButton:hover { background: #29313b; }
@@ -47,11 +51,13 @@ QCheckBox { spacing: 8px; }
 QCheckBox::indicator { width: 15px; height: 15px; border: 1px solid #627589; border-radius: 4px; }
 QCheckBox::indicator:checked { background: #73e3cc; border-color: #73e3cc; image: url("CHECK"); }
 QCheckBox::indicator:hover { border-color: #73e3cc; }
-QListWidget::item { padding: 6px; }
-QListWidget::item:selected { background: #203d3e; color: #73e3cc; }
+QTreeWidget { outline: none; }
+QTreeWidget::item { padding: 5px 2px; }
+QTreeWidget::item:selected { background: #203d3e; color: #73e3cc; }
+QTreeWidget::branch:selected { background: #203d3e; }
 QLineEdit:focus, QComboBox:focus { border-color: #73e3cc; }
 QDoubleSpinBox:disabled { color: #798492; }
-QListWidget, QLineEdit, QComboBox, QDoubleSpinBox, QSpinBox { background: #101317; padding: 4px 6px; border: 1px solid #30363e; border-radius: 5px; }
+QTreeWidget, QLineEdit, QComboBox, QDoubleSpinBox, QSpinBox { background: #101317; padding: 4px 6px; border: 1px solid #30363e; border-radius: 5px; }
 QDoubleSpinBox:focus, QSpinBox:focus { border-color: #73e3cc; }
 QToolTip { color: #e9eef3; background: #22272f; border: 1px solid #30363e; }
 """.replace("CHECK", Path(__file__).with_name("check.svg").as_posix())

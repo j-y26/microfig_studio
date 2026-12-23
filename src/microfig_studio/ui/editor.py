@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..calibration import Calibration, Candidate, Spacing, convert_length
+from ..matching import contradictions
 from ..rendering import CORNERS, PUBLICATION_WHITE, Style, format_length, render
 from .theme import icon
 
@@ -68,20 +69,34 @@ class CalibrationEditor(QWidget):
         layout.setSpacing(14)
         self.info = self.profile = self.detected = self.pending = None
         layout.addWidget(QLabel("Acquisition", objectName="heading"))
-        self.setup = QFormLayout()
-        self.setup.setVerticalSpacing(6)
-        self.setup.setHorizontalSpacing(12)
+        self.setup, self.more = QFormLayout(), QFormLayout()
+        for form in (self.setup, self.more):
+            form.setVerticalSpacing(6)
+            form.setHorizontalSpacing(12)
         self.values = {}
-        for title in ("Facility", "Microscope", "Objective", "Zoom", "Image", "Field",
-                      "Device", "Binning", "Lens NA", "Reference", "Setup", "Source",
+        for title in ("Microscope", "Objective", "Zoom", "Image size", "Field", "Camera", "Binning",
+                      "Lens NA", "Facility", "Reference", "Setup", "Source",
                       "File scope", "File lens", "Verified", "Notes"):
             value = QLabel()
             value.setTextFormat(Qt.PlainText)
             value.setWordWrap(True)
             value.setMinimumWidth(0)
             self.values[title] = value
-            self.setup.addRow(QLabel(title, objectName="muted"), value)
+            name = QLabel(title, objectName="muted")
+            name.setFixedWidth(76)
+            self.form_of(title).addRow(name, value)
         layout.addLayout(self.setup)
+        self.details = QPushButton("More details ▸", objectName="disclosure")
+        self.details.setCheckable(True)
+        layout.addWidget(self.details)
+        extra = QWidget()
+        self.more.setContentsMargins(0, 0, 0, 0)
+        extra.setLayout(self.more)
+        extra.hide()
+        layout.addWidget(extra)
+        self.details.toggled.connect(extra.setVisible)
+        self.details.toggled.connect(
+            lambda on: self.details.setText(f"More details {'▾' if on else '▸'}"))
         self.warning = QLabel(objectName="warning")
         self.warning.setWordWrap(True)
         layout.addWidget(self.warning)
@@ -89,9 +104,9 @@ class CalibrationEditor(QWidget):
         self.use_detected.clicked.connect(lambda: self.apply_profile(None, self.detected))
         layout.addWidget(self.use_detected)
         layout.addWidget(QLabel("Pixel size", objectName="heading"))
-        hint = QLabel("Enter the verified size of one pixel for this image.", objectName="muted")
-        hint.setWordWrap(True)
-        layout.addWidget(hint)
+        self.hint = QLabel("Enter the verified size of one pixel for this image.", objectName="muted")
+        self.hint.setWordWrap(True)
+        layout.addWidget(self.hint)
         self.candidate = None
         self.unit = "µm"
         self.units = choices(["µm/px", "nm/px", "mm/px"])
@@ -134,6 +149,11 @@ class CalibrationEditor(QWidget):
         self.units.currentTextChanged.connect(self.change_unit)
         self.split_axes(False)
 
+    def form_of(self, title):
+        """List what defines the image. Provenance and minor facts are one click away."""
+        main = "Microscope", "Objective", "Zoom", "Image size", "Field", "Camera", "Binning"
+        return self.setup if title in main else self.more
+
     def split_axes(self, split):
         self.x_label.setText("X" if split else "Pixel size")
         self.x.setAccessibleName("Pixel size in X" if split else "Pixel size")
@@ -160,17 +180,18 @@ class CalibrationEditor(QWidget):
         if not self.info:
             return
         info, profile = self.info, self.profile
+        self.hint.setVisible(profile is None)
         meta = info.acquisition
         rows = [
-            ("Facility", profile.facility if profile else ""),
             ("Microscope", profile.instrument if profile else meta.instrument),
             ("Objective", profile.objective if profile else meta.objective or
              (meta.nominal + "×" if meta.nominal else "")),
-            ("Zoom", profile.zoom if profile else meta.zoom),
-            ("Image", f"{info.width} × {info.height} px"),
+            ("Zoom", f"{profile.zoom:g}×" if profile and profile.zoom else meta.zoom),
+            ("Image size", f"{info.width} × {info.height} px"),
+            ("Field", ""),
         ]
         if meta.device:
-            rows.append(("Device", meta.device))
+            rows.append(("Camera", meta.device))
         if meta.binning:
             rows.append(("Binning", meta.binning))
         if meta.na:
@@ -179,7 +200,9 @@ class CalibrationEditor(QWidget):
             if profile.reference_size:
                 w, h = profile.reference_size
                 rows.append(("Reference", f"{w} × {h} px"))
-            rows.extend([("Setup", profile.configuration), ("Source", profile.source)])
+            rows.extend([(key, value) for key, value in (
+                ("Facility", profile.facility), ("Setup", profile.configuration),
+                ("Source", profile.source)) if value])
             if meta.instrument and profile.instrument != meta.instrument:
                 rows.append(("File scope", meta.instrument))
             if meta.objective and profile.objective != meta.objective:
@@ -191,12 +214,15 @@ class CalibrationEditor(QWidget):
         fields = dict(rows)
         for key, value in self.values.items():
             value.setText(str(fields.get(key) or "—"))
-            self.setup.setRowVisible(value, key in fields)
+            self.form_of(key).setRowVisible(value, key in fields)
+        self.details.setVisible(any(self.form_of(key) is self.more for key in fields))
+        if self.details.isHidden():
+            self.details.setChecked(False)
 
     def show_field(self, spacing):
         """Physical extent of the current image only after calibration is selected."""
         field = self.values["Field"]
-        self.setup.setRowVisible(field, spacing is not None)
+        field.setText("—")
         if spacing is not None:
             width = spacing.x * self.info.width
             height = f"{spacing.y * self.info.height:.6g}" if spacing.y else "?"
@@ -206,10 +232,16 @@ class CalibrationEditor(QWidget):
         # Manual/profile choices outside the existing agreement tolerance need
         # their own confirmation. Invalidate any previously rendered layer first.
         self.pending = None
-        if candidate and self.detected and Calibration((self.detected, candidate)).conflict:
-            self.pending = candidate
-            message = "Pixel size differs from OME. Confirm this override or use OME."
-            candidate = None
+        if candidate:
+            differs = contradictions(self.profile, self.info, candidate) if self.profile else []
+            if differs:
+                message = (f"This file does not match {self.profile.name}. Different "
+                           f"{', '.join(differs)}. Confirm only if you are sure.")
+            elif self.detected and Calibration((self.detected, candidate)).conflict:
+                differs = True
+                message = "Pixel size differs from OME. Confirm this override or use OME."
+            if differs:
+                self.pending, candidate = candidate, None
         self.override.setVisible(self.pending is not None)
         self.candidate = candidate if self.profile or candidate is self.detected else None
         self.message.setText(message)
@@ -241,9 +273,7 @@ class CalibrationEditor(QWidget):
             self.y.setText(format_length(convert_length(size.y, "µm", self.unit))
                            if split and size.y is not None else "")
         self.y.setPlaceholderText("Unknown" if size.y is None else "Required")
-        history = {"unchanged": "Original sampling", "crop": "Crop without resizing",
-                   "resize": "Resized full field", "crop_resize": "Resized crop"}
-        message = (f"Profile · {profile.name}\n{history[candidate.history]}" if profile
+        message = ("Set by the profile above." if profile
                    else "Using OME physical pixel size.")
         self.emit_choice(candidate, message)
 
@@ -592,6 +622,15 @@ class ScaleBarEditor(QWidget):
         self.family.setCurrentIndex(max(0, self.family.findText(style.font_family)))
         self.updating = False
         self.refresh()
+
+    def apply_preset(self, preset):
+        """Apply the look, and the bar length only when the preset defines one."""
+        if preset.length is not None:
+            # Clear first so switching units cannot convert the previous length.
+            self.length.clear()
+            self.units.setCurrentText(preset.unit)
+            self.length.setText(format_length(preset.length))
+        self.apply_style(preset.style)
 
     def reset_style(self):
         # Apply the controls as one change so intermediate sizes cannot render.

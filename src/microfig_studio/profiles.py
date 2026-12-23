@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from PySide6.QtCore import QIODevice, QSaveFile
 
-from .calibration import CalibrationProfile, Spacing
+from .calibration import CalibrationProfile, Fingerprint, Spacing, convert_length
 from .rendering import CORNERS, Style
 
 VERSION = 1
@@ -17,8 +17,12 @@ VERSION = 1
 
 @dataclass(frozen=True)
 class Preset:
+    """A reusable look. Without a length the bar suggests one for each image."""
+
     name: str
     style: Style
+    length: float | None = None
+    unit: str = "µm"
     profile_id: str = field(default_factory=lambda: str(uuid4()))
 
 
@@ -38,6 +42,16 @@ class Settings:
     last_profile: str = ""
     version: int = VERSION
 
+    def unique(self, item):
+        """Number a name that is already taken by another record of the same kind."""
+        kind = "profiles" if isinstance(item, CalibrationProfile) else "presets"
+        names = {_name_key(r) for r in getattr(self, kind)}
+        name, n = item.name, 2
+        while _name_key(replace(item, name=name)) in names:
+            name = f"{item.name} ({n})"
+            n += 1
+        return replace(item, name=name)
+
     def put(self, item):
         """Replace only the specified ID. Display names never identify records."""
         kind = "profiles" if isinstance(item, CalibrationProfile) else "presets"
@@ -47,6 +61,18 @@ class Settings:
             raise ValueError("That name is already used. Choose a different name.")
         return replace(self, **{kind: remaining + (item,)})
 
+    def preset(self, profile):
+        """The profile's default preset. Archiving hides a preset but keeps links working."""
+        return next((p for p in self.presets if p.profile_id == profile.preset_id), None)
+
+    def selection(self, records):
+        """A shareable subset. Profiles bring their linked presets along."""
+        linked = [self.preset(p) for p in records if isinstance(p, CalibrationProfile)]
+        ids = {r.profile_id for r in (*records, *filter(None, linked))}
+        return Settings(profiles=tuple(p for p in self.profiles if p.profile_id in ids),
+                        presets=tuple(p for p in self.presets if p.profile_id in ids),
+                        archived=tuple(i for i in self.archived if i in ids))
+
     def toggle_archive(self, item):
         ids = set(self.archived)
         ids.symmetric_difference_update([item.profile_id])
@@ -54,21 +80,21 @@ class Settings:
 
     def merge(self, other):
         """Skip identical records. Keep local edits and import conflicts as copies."""
-        result = self
-        for kind in ("profiles", "presets"):
+        result, moved = self, {}
+        # Presets first, so imported profiles can follow presets that need a new ID.
+        for kind in ("presets", "profiles"):
             for item in getattr(other, kind):
+                if kind == "profiles":
+                    item = replace(item, preset_id=moved.get(item.preset_id, item.preset_id))
                 existing = getattr(result, kind)
                 if item in existing:
                     continue
                 archived = item.profile_id in other.archived
                 if any(r.profile_id == item.profile_id for r in result.profiles + result.presets):
-                    item = replace(item, profile_id=str(uuid4()))
-                names = {_name_key(r) for r in existing}
-                name, n = item.name, 2
-                while _name_key(replace(item, name=name)) in names:
-                    name = f"{item.name} ({n})"
-                    n += 1
-                item = replace(item, name=name)
+                    new = str(uuid4())
+                    moved[item.profile_id] = new
+                    item = replace(item, profile_id=new)
+                item = result.unique(item)
                 result = result.put(item)
                 if archived:
                     result = result.toggle_archive(item)
@@ -106,7 +132,13 @@ def _profile(data):
         data["reference_size"] = tuple(data["reference_size"])
     if data.get("verified_on") is not None:
         data["verified_on"] = date.fromisoformat(data["verified_on"])
-    for key in ("facility", "instrument", "objective", "notes"):
+    if data.get("fingerprint") is not None:
+        print_ = data["fingerprint"]
+        if print_.get("sampling") is not None:
+            print_["sampling"] = Spacing(**print_["sampling"])
+        print_["size"] = tuple(print_["size"])
+        data["fingerprint"] = Fingerprint(**print_)
+    for key in ("configuration", "facility", "instrument", "objective", "notes", "preset_id"):
         if not isinstance(data.get(key, ""), str):
             raise ValueError(f"Invalid {key}.")
     return CalibrationProfile(**data)
@@ -133,6 +165,8 @@ def decode(raw: bytes) -> Settings:
                     records.append(_profile(row))
                 else:
                     row["style"] = _style(row["style"])
+                    convert_length(row["length"] if row.get("length") is not None else 1,
+                                   row.get("unit", "µm"))
                     records.append(Preset(**row))
                 scoped_name = _name_key(records[-1])
                 if scoped_name in names:
@@ -171,14 +205,45 @@ def _atomic(path, raw):
         raise OSError(target.errorString())
 
 
+def library_path(path: Path) -> Path:
+    """Profiles and presets sit beside the session settings of the same user."""
+    return path.with_name("library.json")
+
+
+def load(path: Path) -> tuple[Settings, str]:
+    """Read session settings and the library. Report damage without losing the other file."""
+    session, library, errors = Settings(), Settings(), []
+    for file in (path, library_path(path)):
+        try:
+            if file.exists():
+                data = decode(file.read_bytes())
+                if file == path:
+                    session = data
+                else:
+                    library = data
+        except (ValueError, OSError) as error:
+            errors.append(f"{error}\nCheck {file}")
+    # Settings from before the library had its own file may still hold records.
+    merged = library.merge(session)
+    return replace(session, profiles=merged.profiles, presets=merged.presets,
+                   archived=merged.archived), "\n".join(errors)
+
+
 def save(path: Path, settings: Settings):
     """Keep a recoverable previous version. Never overwrite unreadable settings."""
-    raw = encode(settings)
+    # The library uses the export format, so a copy of the file can be imported.
+    # Write it first. An interrupted migration then leaves records in both, not neither.
+    files = [(library_path(path), encode(settings, portable=True)),
+             (path, encode(replace(settings, profiles=(), presets=(), archived=())))]
     path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists():
-        previous = path.read_bytes()
-        decode(previous)
-        if previous == raw:
-            return
-        _atomic(path.with_suffix(".bak"), previous)
-    _atomic(path, raw)
+    previous = {}
+    for file, _ in files:
+        if file.exists():
+            previous[file] = file.read_bytes()
+            decode(previous[file])
+    for file, raw in files:
+        if previous.get(file) == raw:
+            continue
+        if file in previous:
+            _atomic(file.with_suffix(".bak"), previous[file])
+        _atomic(file, raw)

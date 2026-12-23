@@ -4,6 +4,16 @@ import numpy as np
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def no_modal_dialogs(monkeypatch):
+    """An unexpected message box would wait for a click forever. Fail instead."""
+    from PySide6.QtWidgets import QMessageBox
+    for kind in ("warning", "information"):
+        def fail(*args, kind=kind):
+            pytest.fail(f"Unexpected {kind}: {args[-1]}")
+        monkeypatch.setattr(QMessageBox, kind, fail)
+
+
 @pytest.fixture
 def paths(tmp_path):
     source = tmp_path / "原始"

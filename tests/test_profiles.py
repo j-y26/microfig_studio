@@ -10,7 +10,7 @@ import tifffile as tif
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 from microfig_studio.calibration import CalibrationProfile, Spacing
-from microfig_studio.profiles import Preset, Settings, decode, encode, save
+from microfig_studio.profiles import Preset, Settings, decode, encode, library_path, load, save
 from microfig_studio.rendering import Style
 from microfig_studio.ui.library import LibraryDialog, RecordDialog
 from microfig_studio.ui.main_window import MainWindow
@@ -38,9 +38,38 @@ def test_round_trip_and_backup(profile, tmp_path):
     second = first.put(Preset("Label", style)).toggle_archive(profile)
     save(path, first)
     save(path, second)
-    assert decode(path.read_bytes()) == second
-    assert decode(path.with_suffix(".bak").read_bytes()) == first
-    assert b"/private/example" not in encode(second, portable=True)
+    assert load(path) == (second, "")
+    library = library_path(path)
+    assert decode(library.with_suffix(".bak").read_bytes()).profiles == first.profiles
+    # Session choices and the shareable library never mix.
+    assert b"/private/example" not in library.read_bytes()
+    assert not decode(path.read_bytes()).profiles
+
+
+def test_older_settings_migrate_once(profile, tmp_path):
+    path = tmp_path / "settings.json"
+    old = Settings(output_folder="/x").put(profile).put(Preset("A", Style())).toggle_archive(profile)
+    path.write_bytes(encode(old))
+    settings, error = load(path)
+    assert settings == old and not error
+    save(path, settings)
+    assert load(path) == (old, "") and library_path(path).exists()
+    assert decode(path.with_suffix(".bak").read_bytes()) == old
+
+
+@pytest.mark.parametrize("broken", ["settings.json", "library.json"])
+def test_one_damaged_file_keeps_the_other(profile, tmp_path, broken):
+    path = tmp_path / "settings.json"
+    save(path, Settings(output_folder="/x").put(profile))
+    (tmp_path / broken).write_bytes(b"damaged")
+    settings, error = load(path)
+    assert broken in error
+    assert settings.output_folder == ("" if broken == "settings.json" else "/x")
+    assert settings.profiles == ((profile,) if broken == "settings.json" else ())
+    before = {f: f.read_bytes() for f in tmp_path.iterdir()}
+    with pytest.raises(ValueError):
+        save(path, Settings())
+    assert {f: f.read_bytes() for f in tmp_path.iterdir()} == before
 
 
 @pytest.mark.parametrize("bad", [b"not json", b'{"version": 70}', b'{"version":true}'])
@@ -79,6 +108,27 @@ def test_merge_never_replaces_local_calibration(profile):
     assert second.spacing == other.spacing and second.name != first.name
 
 
+def test_import_keeps_profile_with_its_own_preset(profile):
+    """A colliding preset ID must not hand the profile somebody else's preset."""
+    mine = Preset("White", Style())
+    theirs = replace(mine, style=Style(label=True), length=20)
+    linked = replace(profile, preset_id=mine.profile_id)
+    merged = Settings().put(mine).merge(Settings().put(theirs).put(linked))
+    assert merged.presets[0] == mine
+    imported, = merged.profiles
+    preset = merged.preset(imported)
+    assert (preset.style, preset.length) == (theirs.style, 20) and preset.name == "White (2)"
+    assert decode(encode(merged)) == merged
+
+
+@pytest.mark.parametrize("length,unit", [(0, "µm"), (-1, "µm"), (True, "µm"), (5, "px"), ("5", "µm")])
+def test_invalid_preset_length(length, unit):
+    data = json.loads(encode(Settings().put(Preset("A", Style(), 5))))
+    data["presets"][0].update(length=length, unit=unit)
+    with pytest.raises(ValueError):
+        decode(json.dumps(data).encode())
+
+
 def test_profile_history_and_overrides(image_window, profile, monkeypatch):
     w = image_window
     w.settings = w.settings.put(profile)
@@ -87,12 +137,16 @@ def test_profile_history_and_overrides(image_window, profile, monkeypatch):
     appearance = w.editor.style_settings()
     library = LibraryDialog(w, True)
     assert not library.apply_button.isEnabled()
-    library.history.setCurrentIndex(1)
+    library.select(profile)
+    # The image is smaller than the reference, so its history must be stated.
+    assert not library.history.isHidden() and not library.apply_button.isEnabled()
+    library.history.setCurrentIndex(library.history.findData("crop_resize"))
+    library.crop.setText("not a size")
     warnings = []
     monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args[-1]))
     library.apply()
     assert warnings and w.editor.spacing is None
-    library.history.setCurrentIndex(3)
+    library.history.setCurrentIndex(library.history.findData("resize"))
     library.apply()
     assert w.editor.spacing == Spacing(0.4, 0.8)
     assert w.editor.candidate.profile_id == profile.profile_id
@@ -117,7 +171,7 @@ def test_record_save_archive_and_search(image_window):
     create.fields["configuration"].setText("Synthetic")
     create.fields["instrument"].setText("Example")
     create.store()
-    saved, = decode(w.settings_path.read_bytes()).profiles
+    saved, = load(w.settings_path)[0].profiles
     assert saved.reference_size == (512, 256)
     assert saved.spacing == Spacing(0.125, 0.125)
     w.calibration.x.setText("1")
@@ -132,7 +186,8 @@ def test_record_save_archive_and_search(image_window):
     assert browser.item.profile_id == saved.profile_id
     browser.archive()
     assert not browser.item
-    browser.archived.click()
+    browser.archived.setChecked(True)
+    browser.select(saved)
     assert not browser.apply_button.isEnabled()
     browser.archive()
     assert w.settings.archived == ()
@@ -165,18 +220,27 @@ def test_preset_independence_and_restart(image_window, paths):
     reopened.close()
 
 
-def test_portable_library(image_window, paths, profile, monkeypatch):
+def test_share_a_profile_with_its_preset(image_window, paths, profile, monkeypatch):
     w = image_window
-    w.settings = w.settings.put(profile).put(Preset("Label", Style(label=True)))
+    look, other = Preset("Label", Style(label=True), 20), Preset("Other", Style())
+    profile = replace(profile, preset_id=look.profile_id)
+    second = replace(profile, name="Second", profile_id="second", preset_id=other.profile_id)
+    w.settings = Settings().put(look).put(other).put(profile).put(second)
     target = paths[1].with_suffix(".json")
     monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_: (str(target), ""))
     monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_: (str(target), ""))
     dlg = LibraryDialog(w, True)
-    dlg.export_file()
-    assert decode(target.read_bytes()) == Settings().put(profile)
+    dlg.select(profile)
+    dlg.export_one.trigger()
+    assert decode(target.read_bytes()) == Settings().put(look).put(profile)
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args[-1]))
+    dlg.export_one.trigger()
+    assert "exists" in warnings.pop()
     w.settings = Settings()
     dlg.import_file()
-    assert w.settings.profiles == (profile,)
+    dlg.import_file()  # Repeating an import adds nothing
+    assert w.settings.profiles == (profile,) and w.settings.presets == (look,)
     assert w.editor.spacing is None
 
 
@@ -184,11 +248,12 @@ def test_reselect_and_resized_crop(image_window, profile):
     w = image_window
     w.settings = w.settings.put(profile).put(replace(profile, profile_id="another", name="Other"))
     browser = LibraryDialog(w, True)
-    browser.history.setCurrentIndex(4)
+    browser.select(profile)
+    browser.history.setCurrentIndex(browser.history.findData("crop_resize"))
     browser.crop.setText("100x100")
-    browser.list.setCurrentRow(1)
+    browser.select(w.settings.profiles[1])
     assert not browser.apply_button.isEnabled() and not browser.crop.text()
-    browser.history.setCurrentIndex(4)
+    browser.history.setCurrentIndex(browser.history.findData("crop_resize"))
     browser.crop.setText("640 × 320")
     browser.apply()
     assert w.editor.candidate.crop_size == (640, 320)
