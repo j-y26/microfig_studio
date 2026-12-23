@@ -153,3 +153,117 @@ def test_missing_resolution_tags(paths):
     assert image.info.spacing_x_um is None
     save_tiff(image, output)
     np.testing.assert_array_equal(tif.imread(output), pixels, strict=True)
+
+
+@pytest.mark.parametrize("dtype", ["uint8", "uint16"])
+@pytest.mark.parametrize("nikon", [True, False])
+def test_single_plane_ome_rgb(paths, dtype, nikon):
+    source, output = paths
+    samples = np.arange(20 * 21 * 3, dtype=dtype).reshape(20, 21, 3)
+    if nikon:
+        # One channel without SamplesPerPixel in OME, explicit RGB in TIFF.
+        xml = (f'<OME xmlns="http://www.openmicroscopy.org/Schemas/OME/2016-06">'
+               f'<Image ID="Image:0"><Pixels DimensionOrder="XYCZT" Type="{dtype}" '
+               'SizeX="21" SizeY="20" SizeC="3" SizeZ="1" SizeT="1" PhysicalSizeX="0.25">'
+               '<Channel ID="Channel:0"/><TiffData/><Plane TheC="0" TheZ="0" TheT="0"/>'
+               '</Pixels></Image></OME>')
+        tif.imwrite(source, samples, photometric="rgb", description=xml, metadata=None)
+    else:
+        tif.imwrite(source, samples, photometric="rgb", ome=True)
+    with tif.TiffFile(source) as f:
+        assert f.is_ome
+    image = load_image(source)
+    assert image.info.spacing_x_um is None
+    np.testing.assert_array_equal(image.pixels, samples, strict=True)
+    save_tiff(image, output)
+    with tif.TiffFile(output) as f:
+        assert not f.is_ome
+        np.testing.assert_array_equal(f.asarray(), samples, strict=True)
+
+
+@pytest.mark.parametrize("original,replacement", [
+    ('SizeZ="1"', 'SizeZ="2"'),
+    ('SizeT="1"', 'SizeT="2"'),
+    ('SizeX="7"', 'SizeX="8"'),
+    ('Type="uint8"', 'Type="uint16"'),
+    ('<Channel/>', '<Channel/><Channel/><Channel/>'),
+    ('<TiffData/>', '<TiffData IFD="1"/>'),
+    ('<TiffData/>', '<TiffData><UUID FileName="other.tif"/></TiffData>'),
+    ('</Image>', '</Image><Image/>'),
+    ('</Pixels>', '<Plane TheZ="1" TheT="0" TheC="0"/></Pixels>'),
+    ('</Pixels>', ''),
+])
+def test_reject_inconsistent_ome(paths, original, replacement):
+    source, _ = paths
+    xml = ('<OME><Image><Pixels Type="uint8" SizeX="7" SizeY="5" SizeZ="1" '
+           'SizeC="3" SizeT="1"><Channel/><TiffData/></Pixels></Image></OME>')
+    tif.imwrite(source, np.zeros((5, 7, 3), "u1"), photometric="rgb",
+                description=xml.replace(original, replacement), metadata=None)
+    with pytest.raises(ImageError, match="OME"):
+        load_image(source)
+
+
+def test_unreduced_resolution_round_trip(paths):
+    """Compare exact rational values even if the TIFF writer reduces them."""
+    import struct
+    source, output = paths
+    pixels = np.zeros((30, 40, 3), "u1")
+    tif.imwrite(source, pixels, photometric="rgb", byteorder="<",
+                resolution=(300, 300), resolutionunit="CENTIMETER")
+    with tif.TiffFile(source) as f:
+        offsets = [f.pages[0].tags[key].valueoffset for key in ("XResolution", "YResolution")]
+    with source.open("r+b") as stream:
+        for offset in offsets:
+            stream.seek(offset)
+            stream.write(struct.pack("<II", 4294967295, 488064))
+    image = load_image(source)
+    assert image.info.spacing_x_um is None
+    save_tiff(image, output)
+    with tif.TiffFile(output) as f:
+        assert f.pages[0].resolutionunit.name == "CENTIMETER"
+        for key in ("XResolution", "YResolution"):
+            n, d = f.pages[0].tags[key].value
+            assert n * 488064 == d * 4294967295
+
+
+def test_lzw_rgb_strips(paths):
+    """Synthetic independently compressed strips, including a partial final strip."""
+    import struct
+    source, output = paths
+    # Test vectors encoded once with imagecodecs.lzw_encode on the arrays below.
+    first = np.tile(np.arange(12, dtype="uint8"), 3).reshape(2, 6, 3)
+    pixels = np.concatenate([first, np.ones((1, 6, 3), dtype="uint8")])
+    strips = [bytes.fromhex("800000202018100a0603820120a05c0a09068442a190e82c1e130b05c040"),
+              bytes.fromhex("80006050382416070100")]
+    tif.imwrite(source, pixels, photometric="rgb", byteorder="<", rowsperstrip=2, metadata=None)
+    with tif.TiffFile(source) as f:
+        page = f.pages[0]
+        offsets = page.dataoffsets
+        compression = page.tags["Compression"].valueoffset
+        counts = page.tags["StripByteCounts"]
+    with source.open("r+b") as stream:
+        stream.seek(compression)
+        stream.write(struct.pack("<H", 5))
+        stream.seek(counts.valueoffset)
+        stream.write(struct.pack("<HH" if counts.dtype.name == "SHORT" else "<II",
+                                 *map(len, strips)))
+        for offset, data in zip(offsets, strips, strict=True):
+            stream.seek(offset)
+            stream.write(data)
+    image = load_image(source)
+    assert image.info.compression == "LZW"
+    np.testing.assert_array_equal(image.pixels, pixels, strict=True)
+    save_tiff(image, output)
+    np.testing.assert_array_equal(tif.imread(output), pixels, strict=True)
+
+
+def test_lzw_rejects_damaged_or_oversized_strip():
+    from microfig_studio.image_io import _decode_strip
+
+    encoded = bytes.fromhex("80006050382416070100")
+    with pytest.raises(ValueError, match="end marker"):
+        _decode_strip(encoded[:-2], 18)
+    with pytest.raises(ValueError, match="Oversized"):
+        _decode_strip(encoded, 17)
+    with pytest.raises(ValueError, match="length"):
+        _decode_strip(encoded, 19)
