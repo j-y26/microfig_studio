@@ -62,7 +62,7 @@ def test_range_is_preview_only(window, paths, monkeypatch):
     assert warnings and window.low.value() == 1000
     np.testing.assert_array_equal(window.image.pixels, samples, strict=True)
     assert original == source.read_bytes()
-    window.open_path(source)
+    assert window.close_all() and window.open_path(source)
     assert window.status.text().startswith("12-bit data")
     assert view.frame.pixelColor(63, 63).red() == 255
 
@@ -220,5 +220,5 @@ def test_live_range_and_keep_for_next_image(window, paths, qt):
     assert view.frame.pixelColor(0, 0).red() == 128
     assert "(kept)" in window.status.text()
     window.keep_range.click()
-    assert window.open_path(other)
+    assert window.close_all() and window.open_path(other)
     assert window.limits == (0, 4095) and "(kept)" not in window.status.text()

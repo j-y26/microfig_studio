@@ -4,7 +4,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QSize, QThread, QStandardPaths
-from PySide6.QtGui import QIcon, QShortcut
+from PySide6.QtGui import QIcon, QImage, QShortcut
 from PySide6.QtWidgets import (
     QButtonGroup, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel,
     QAbstractSpinBox, QCheckBox, QComboBox, QMainWindow, QMenu, QMessageBox, QPushButton, QScrollArea, QSpinBox,
@@ -16,12 +16,12 @@ from ..image_io import load_image
 from ..matching import Matches, find, rescanned
 from ..profiles import load, save
 from ..rendering import export, format_length
-from .batch import Queue, check_folder
 from .editor import CalibrationEditor, ScaleBarEditor
 from .library import LibraryDialog, RecordDialog
 from .profile_card import ProfileCard
 from .theme import STYLE, icon
 from .viewer import DEPTHS, Viewer, data_depth, intensity_limits, preview
+from .workspace import Workspace
 
 
 def label(text="", role="muted"):
@@ -79,7 +79,9 @@ class MainWindow(QMainWindow):
     def __init__(self, settings_path=None):
         super().__init__()
         self.image = None
+        self.used = False  # An image was opened, so its look may be remembered
         self.job = None
+        self.exporting = None  # The image being written and its settings at that moment
         self.matches = Matches()
         config = QStandardPaths.writableLocation(QStandardPaths.AppConfigLocation)
         self.settings_path = settings_path or Path(config) / "settings.json"
@@ -149,13 +151,13 @@ class MainWindow(QMainWindow):
         tools.addWidget(self.bar_tool)
         tools.addStretch()
         body.addWidget(self.tools)
-        self.queue = Queue(self)
-        self.queue_tool = button("", "Show image queue", symbol="queue")
-        self.queue_tool.setCheckable(True)
-        self.queue_tool.toggled.connect(self.queue.setVisible)
-        self.queue_tool.hide()
-        tools.addWidget(self.queue_tool)
-        body.addWidget(self.queue)
+        self.workspace = Workspace(self)
+        self.list_tool = button("", "Show or hide open images", symbol="queue")
+        self.list_tool.setCheckable(True)
+        self.list_tool.setChecked(True)
+        self.list_tool.toggled.connect(self.workspace.setVisible)
+        tools.addWidget(self.list_tool)
+        body.addWidget(self.workspace)
         body.addWidget(self.viewer, 1)
         self.inspector = self.make_inspector()
         body.addWidget(self.inspector)
@@ -183,6 +185,7 @@ class MainWindow(QMainWindow):
             self.status.setText("Settings unavailable")
             self.status.setToolTip(self.settings_error)
         for key, action in [("Ctrl+O", self.choose), ("Ctrl+0", self.viewer.fit),
+                            ("Ctrl+W", self.close_current), ("Ctrl+Shift+W", self.close_all),
                             ("Ctrl+1", self.viewer.native), ("H", self.pan.click), ("B", self.edit_bar),
                             ("Z", self.magnifier.click), ("I", self.toggle_info),
                             ("Tab", self.toggle_focus), ("Ctrl++", lambda: self.viewer.zoom(1.25)),
@@ -347,10 +350,10 @@ class MainWindow(QMainWindow):
         patch, spacing = self.editor.annotation, self.editor.spacing
         self.viewer.annotation = patch
         self.viewer.update()
-        self.queue.capture()
-        included = self.queue.active < 0 or self.queue.included(self.queue.active)
-        self.export_button.setEnabled(included and patch is not None and self.job is None)
-        self.queue.save_button.setEnabled(self.job is None)
+        self.workspace.capture()
+        self.show_title()
+        self.export_button.setEnabled(patch is not None and self.job is None)
+        self.workspace.save_button.setEnabled(self.job is None)
         self.export_button.setToolTip("Export the visible scale bar" if patch else
                                       "Set a valid scale bar before exporting")
         status = "Pixel size not set"
@@ -378,14 +381,14 @@ class MainWindow(QMainWindow):
                                                    self.output_folder)
         if not folder:
             return
-        if self.queue.active >= 0:
-            try:
-                check_folder(folder, self.queue.entries)
-                self.queue.entries[self.queue.active].check()
-            except (ValueError, OSError) as error:
-                QMessageBox.warning(self, "Cannot export", str(error))
-                return
-        self.queue.save_button.setEnabled(False)
+        entry = self.workspace.current
+        try:
+            entry.check()
+        except (ValueError, OSError) as error:
+            QMessageBox.warning(self, "Cannot export", str(error))
+            return
+        self.exporting = entry, entry.edits
+        self.workspace.save_button.setEnabled(False)
         self.job = ExportJob(self.image, self.editor.annotation, folder, mode)
         self.export_button.setEnabled(False)
         self.export_button.setText("Saving…")
@@ -396,6 +399,13 @@ class MainWindow(QMainWindow):
         job, self.job = self.job, None
         job.deleteLater()
         self.export_button.setText("Export")
+        entry, edits = self.exporting
+        self.exporting = None
+        if not job.error:
+            # Changes made while the file was being written are still unexported.
+            entry.saved = edits
+            entry.result = "" if entry.changed else "Exported"
+            self.workspace.paint_row(entry)
         self.update_annotation()
         if job.error:
             QMessageBox.warning(self, "Export incomplete", job.error)
@@ -405,18 +415,47 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         # A verified output must finish publishing before Qt frees its worker.
-        if self.job is not None:
+        if not self.workspace.may_close(self.workspace.entries):
             event.ignore()
-            QMessageBox.information(self, "Export in progress", "Wait for export to finish before closing.")
-        else:
-            if self.image is not None and not self.settings_error:
-                # Per-image measurements and bar lengths must never auto-apply.
-                settings = replace(self.settings, output_folder=self.output_folder)
-                style = self.editor.style_settings()
-                if style.color[3] and style.thickness and (not style.label or style.font_size):
-                    settings = replace(settings, appearance=style)
-                self.save_settings(settings)
-            super().closeEvent(event)
+            return
+        if self.used and not self.settings_error:
+            # Per-image measurements and bar lengths must never auto-apply.
+            settings = replace(self.settings, output_folder=self.output_folder)
+            style = self.editor.style_settings()
+            if style.color[3] and style.thickness and (not style.label or style.font_size):
+                settings = replace(settings, appearance=style)
+            self.save_settings(settings)
+        super().closeEvent(event)
+
+    def close_current(self):
+        return bool(self.workspace.current) and self.workspace.close_entries([self.workspace.current])
+
+    def close_all(self):
+        return self.workspace.close_entries(self.workspace.entries)
+
+    def show_title(self):
+        entry = self.workspace.current
+        mark = " •" if entry and entry.changed else ""
+        self.setWindowTitle(f"{entry.info.path.name}{mark} — MicroFig Studio" if entry else "MicroFig Studio")
+
+    def show_empty(self):
+        """Return to the empty canvas after the last image closes. Keep the look for the next one."""
+        self.image = self.editor.info = self.editor.annotation = None
+        self.matches = Matches()
+        self.viewer.set_frame(QImage())
+        self.viewer.update()
+        for item in (*self.controls, self.bar_tool, self.calibration_tab, self.bar_tab, self.export_button):
+            item.setEnabled(False)
+        for item in (self.filename, self.name):
+            item.setText("")
+            item.setToolTip("")
+        self.name.setText("No image open")
+        self.kind.setText("Open or drop a TIFF to inspect it.")
+        self.summary.clear()
+        self.status.setText("Settings unavailable" if self.settings_error else "")
+        self.percent.setText("—")
+        self.select_tab(self.info_tab)
+        self.show_title()
 
     def show_zoom(self, factor, fitting):
         self.percent.setText(f"{factor:.0%}" if factor >= 0.1 else f"{factor:.2%}")
@@ -433,27 +472,24 @@ class MainWindow(QMainWindow):
         self.focus_mode = not self.focus_mode
         self.header.setVisible(not self.focus_mode)
         self.tools.setVisible(not self.focus_mode)
-        self.queue.setVisible(not self.focus_mode and self.queue_tool.isChecked() and bool(self.queue.entries))
+        self.workspace.setVisible(not self.focus_mode and self.list_tool.isChecked())
         self.inspector.setVisible(not self.focus_mode and self.was_open)
 
     def choose(self):
         paths, _ = QFileDialog.getOpenFileNames(self, "Open images", "", "TIFF (*.tif *.tiff *.TIF *.TIFF)")
         if paths:
-            self.queue.open(paths)
+            self.workspace.open(paths)
 
     def open_path(self, path):
-        return self.show_path(path, None)
+        return self.workspace.open([path])
 
-    def show_path(self, path, entry):
+    def show_path(self, path, entry, image=None):
         # Finish decoding before replacing the current image or its controls.
         try:
-            if Path(path).suffix.lower() not in (".tif", ".tiff"):
-                raise ValueError("Choose a .tif or .tiff image.")
-            image = load_image(path)
-            if entry:
+            entry.check()
+            if image is None:
+                image = load_image(path)
                 entry.check()
-                if image.info != entry.info:
-                    raise ValueError("Source metadata changed. Reopen the batch.")
             # Show 16-bit files at the camera's bit depth, so 12- or 14-bit data
             # is visible and images from one camera share a range. A kept
             # range overrides this to compare a series with custom limits.
@@ -462,15 +498,14 @@ class MainWindow(QMainWindow):
             if deep:
                 depth = data_depth(image)
                 limits = self.limits if self.keep_range.isChecked() else (0, 2 ** depth - 1)
-                if entry and entry.limits and not self.keep_range.isChecked():
+                if entry.limits and not self.keep_range.isChecked():
                     limits, depth = entry.limits, entry.depth
             frame = preview(image, limits)
         except (OSError, ValueError, MemoryError) as error:
             QMessageBox.warning(self, "Cannot open TIFF", str(error) or "Insufficient memory.")
             return False
-        if entry is None:
-            self.queue.clear()
         self.image = image
+        self.used = True
         info = image.info
         for item in self.controls:
             item.setEnabled(True)
@@ -489,11 +524,8 @@ class MainWindow(QMainWindow):
         self.matches = Matches()
         self.editor.reset_image(info)
         self.calibration.reset_image(info)
-        if entry:
-            self.find_matches()
-            entry.edits.restore(self.calibration, self.editor)
-        else:
-            self.match_profile()
+        self.find_matches()
+        entry.edits.restore(self.calibration, self.editor)
         self.properties.setVisible(self.info_tab.isChecked())
         dims = f"{info.width} × {info.height} px"
         channels = "RGB" if info.channels == 3 else "Grayscale"
@@ -511,15 +543,7 @@ class MainWindow(QMainWindow):
         if deep:
             self.low.setValue(limits[0])
             self.high.setValue(limits[1])
-        if not entry:
-            self.viewer.setFocus()
         return True
-
-    def match_profile(self):
-        """Apply a profile only when one saved setup matches everything the file records."""
-        self.find_matches()
-        if len(self.matches.exact) == 1:
-            self.choose_profile(self.matches.exact[0])
 
     def find_matches(self):
         saved = [p for p in self.settings.profiles if p.profile_id not in self.settings.archived]
@@ -620,5 +644,5 @@ class MainWindow(QMainWindow):
         if not urls or not all(url.isLocalFile() for url in urls):
             QMessageBox.warning(self, "Open image", "Drop local TIFF files.")
             return
-        if self.queue.open([url.toLocalFile() for url in urls]):
+        if self.workspace.open([url.toLocalFile() for url in urls]):
             event.acceptProposedAction()

@@ -1,13 +1,13 @@
-"""Session-only TIFF queue. Retain edit settings and small patches, never a stack of images."""
+"""Every open image and its unexported edits. Retain settings and small patches, never a stack of images."""
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from PySide6.QtCore import QSignalBlocker, QSize, Qt, QThread, Signal
+from PySide6.QtCore import QItemSelectionModel, QSignalBlocker, QSize, Qt, QThread, Signal
 from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QDialogButtonBox, QFileDialog, QLabel, QListWidget, QListWidgetItem, QMenu, QMessageBox,
-    QPlainTextEdit, QProgressDialog, QPushButton, QVBoxLayout, QWidget,
+    QAbstractItemView, QDialog, QDialogButtonBox, QFileDialog, QHeaderView, QLabel, QMenu, QMessageBox,
+    QPlainTextEdit, QProgressDialog, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from ..calibration import CalibrationProfile, Candidate
@@ -63,39 +63,45 @@ class Edits:
             panel.validate()
 
 
-@dataclass
+@dataclass(eq=False)
 class Entry:
     info: ImageInfo
     version: tuple
-    edits: Edits
+    defaults: Edits  # The look on screen when this image was opened
+    edits: Edits = None
+    saved: Edits = None  # As opened or last exported
     patch: Annotation | None = None
     reason: str = ""
     result: str = ""
     limits: tuple | None = None
     depth: int = 16
+    icon: QIcon = field(default=None, repr=False)
+
+    @property
+    def changed(self):
+        return self.edits != self.saved
 
     def capture(self, panel, bar):
         edits = Edits.read(panel, bar)
         if edits != self.edits:
             self.result = ""
         self.edits, self.patch = edits, bar.annotation
-        self.reason = "Confirm calibration" if panel.pending else (
-            "Needs calibration" if not bar.spacing else bar.message.text())
+        self.reason = "Confirm size" if panel.pending else (
+            "Needs pixel size" if not bar.spacing else bar.message.text())
 
     def check(self):
         if stamp(self.info.path) != self.version:
-            raise ValueError("Source changed. Reopen the batch.")
+            raise ValueError("The file changed on disk. Open it again to use the new version.")
 
 
 def check_folder(folder, entries):
-    # Even skipped files may come from a different source directory.
     target = Path(folder).resolve(strict=True)
     if not target.is_dir() or any(target.is_relative_to(e.info.path.parent) for e in entries):
         raise ValueError("Choose a folder outside every source directory.")
 
 
 def report_dialog(parent, title, summary, lines, action=None):
-    """Keep long paths scrollable and visible before the user commits to a batch."""
+    """Keep long paths scrollable and visible before the user commits to several files."""
     dialog = QDialog(parent)
     dialog.setAttribute(Qt.WA_DeleteOnClose)
     dialog.setWindowTitle(title)
@@ -148,36 +154,46 @@ class BatchJob(QThread):
                 self.results[path] = (False, "\n".join([detail, *getattr(exc, "__notes__", [])]))
 
 
-class Queue(QWidget):
+class Workspace(QWidget):
     def __init__(self, window):
-        super().__init__(objectName="queue")
+        super().__init__(objectName="images")
         self.owner = window
         self.entries = []
-        self.active = -1
+        self.current = None
         self.busy = False
         self.setFixedWidth(232)
         layout = QVBoxLayout(self)
         self.title = QLabel("Images", objectName="heading")
         layout.addWidget(self.title)
-        self.rows = QListWidget()
-        self.rows.setSelectionMode(QListWidget.ExtendedSelection)
+        self.rows = QTreeWidget()
+        self.rows.setColumnCount(2)
+        self.rows.setHeaderHidden(True)
+        self.rows.setRootIsDecorated(False)
+        self.rows.setIndentation(0)
+        self.rows.header().setStretchLastSection(False)
+        self.rows.header().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.rows.header().setSectionResizeMode(1, QHeaderView.Fixed)
+        self.rows.header().setMinimumSectionSize(24)
+        self.rows.header().resizeSection(1, 26)
+        self.rows.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.rows.setIconSize(QSize(40, 40))
         self.rows.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.rows.currentRowChanged.connect(self.activate)
-        self.rows.itemChanged.connect(self.checked)
+        self.rows.setToolTip("Click to work on an image. Ctrl- or Shift-click to select several.")
+        self.rows.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.rows.customContextMenuRequested.connect(self.show_menu)
+        self.rows.currentItemChanged.connect(self.row_changed)
+        self.rows.itemSelectionChanged.connect(self.update_actions)
         layout.addWidget(self.rows)
-        self.scope = QComboBox()
-        self.scope.addItems(["All checked images", "Selected checked images", "Same profile"])
-        self.scope.setToolTip("Select rows with Ctrl or Shift. Uncheck images to skip them.")
-        layout.addWidget(self.scope)
-        self.apply_button = QPushButton("Apply from current")
+        self.apply_button = QPushButton("Apply to all")
+        self.apply_button.setToolTip("Copy settings from the current image to the others")
         menu = QMenu(self.apply_button)
         for title, action in [("Appearance and length", "look"), ("Calibration…", "size"),
                               ("Both…", "both"), ("Reset to opening settings", "reset")]:
             menu.addAction(title).triggered.connect(lambda checked=False, a=action: self.apply(a))
         self.apply_button.setMenu(menu)
         layout.addWidget(self.apply_button)
-        self.save_button = QPushButton("Review export", objectName="action")
+        self.save_button = QPushButton("Export all", objectName="action")
+        self.save_button.setToolTip("Review the images before exporting them together")
         menu = QMenu(self.save_button)
         for title, mode in [("Annotated TIFF", "tiff"), ("Transparent PNG", "overlay"),
                             ("TIFF + PNG", "both")]:
@@ -192,14 +208,18 @@ class Queue(QWidget):
             widget.hide()
         self.panel.spacing_changed.connect(
             lambda size: self.bar.set_spacing(size, self.panel.candidate))
-        self.hide()
+        self.update_actions()
 
-    def evaluate(self, entry, edits=None, defaults=None):
+    @property
+    def active(self):
+        return self.entries.index(self.current) if self.current else -1
+
+    def evaluate(self, entry, edits=None):
         panel, bar = self.panel, self.bar
         bar.reset_image(entry.info)
         panel.reset_image(entry.info)
         if edits is None:
-            (defaults or self.defaults).restore(panel, bar)
+            entry.defaults.restore(panel, bar)
             settings = self.owner.settings
             profiles = [p for p in settings.profiles if p.profile_id not in settings.archived]
             exact = find(profiles, entry.info).exact
@@ -213,136 +233,233 @@ class Queue(QWidget):
             edits.restore(panel, bar)
         entry.capture(panel, bar)
 
-    def clear(self):
-        self.active = -1
-        self.entries.clear()
-        self.rows.clear()
-        self.owner.queue_tool.hide()
-        self.hide()
-
     def open(self, paths):
+        """Add images. An open file is selected instead, and read again only if it changed on disk."""
         paths = list(dict.fromkeys(Path(p).resolve() for p in paths))
-        if len(paths) == 1:
-            return self.owner.open_path(paths[0])
-        defaults = Edits(self.owner.editor.style_settings())
-        loaded, errors = [], []
-        progress = QProgressDialog("Reading TIFFs…", "Cancel", 0, len(paths), self.owner)
+        opened = {e.info.path: e for e in self.entries}
+        stale = [opened[p] for p in paths if p in opened and p.exists() and stamp(p) != opened[p].version]
+        if stale and not self.close_entries(stale):
+            return False
+        new = [p for p in paths if p not in opened or opened[p] in stale]
+        if not new:
+            # The last one asked for is the one to look at.
+            return self.select(opened[paths[-1]])
+        editor, panel = self.owner.editor, self.owner.calibration
+        defaults = Edits(editor.style_settings(), unit=editor.unit, pixel_unit=panel.units.currentText())
+        loaded, errors, image = [], [], None
+        progress = QProgressDialog("Reading TIFFs…", "Cancel", 0, len(new), self.owner)
         progress.setWindowModality(Qt.WindowModal)
         progress.setAttribute(Qt.WA_DeleteOnClose)
         progress.setMinimumDuration(300)
-        for index, path in enumerate(paths):
+        for index, path in enumerate(new):
             progress.setValue(index)
             if progress.wasCanceled():
                 progress.close()
                 return False
+            image = None
             try:
                 if path.suffix.lower() not in (".tif", ".tiff"):
-                    raise ValueError("Choose a TIFF.")
+                    raise ValueError("Choose a .tif or .tiff image.")
                 version = stamp(path)
                 image = load_image(path)
                 entry = Entry(image.info, version, defaults)
                 entry.check()
-                self.evaluate(entry, defaults=defaults)
+                self.evaluate(entry)
+                entry.saved = entry.edits
                 limits = (0, 2 ** data_depth(image) - 1)
                 thumb = preview(image, limits).scaled(80, 80, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-                loaded.append((entry, QIcon(QPixmap.fromImage(thumb))))
-                del image
+                entry.icon = QIcon(QPixmap.fromImage(thumb))
+                loaded.append(entry)
             except (ValueError, OSError, MemoryError) as exc:
-                errors.append(f"{path.name} — {exc}")
+                errors.append(f"{path.name} — {str(exc) or 'Insufficient memory.'}")
         progress.close()
         if len(errors) > 5:
-            report_dialog(self.owner, "Could not add images", "Unreadable files", errors)
+            report_dialog(self.owner, "Could not open some images", "Unreadable files", errors)
         elif errors:
-            QMessageBox.warning(self.owner, "Could not add images", "\n".join(errors))
+            QMessageBox.warning(self.owner, "Cannot open TIFF", "\n".join(errors))
         if not loaded:
             return False
-        if len(loaded) == 1:
-            if self.owner.image and self.owner.image.info == loaded[0][0].info:
-                return False
-            return self.owner.open_path(loaded[0][0].info.path)
-        self.clear()
-        self.defaults = defaults
+        for entry in loaded:
+            self.add_row(entry)
+        self.update_actions()
+        # A single new image is already decoded. Never hold more than one.
+        done = self.select(loaded[0], image if len(new) == 1 else None)
+        self.owner.viewer.setFocus()
+        return done
+
+    def add_row(self, entry):
+        self.entries.append(entry)
+        # The tree may measure only the narrow close column, so give both the
+        # height of the thumbnail and two lines of text.
+        row = QTreeWidgetItem()
+        row.setIcon(0, entry.icon)
+        lines = 2 * self.rows.fontMetrics().lineSpacing()
+        for column in (0, 1):
+            row.setSizeHint(column, QSize(0, max(lines, self.rows.iconSize().height()) + 16))
         with QSignalBlocker(self.rows):
-            for entry, icon in loaded:
-                self.entries.append(entry)
-                row = QListWidgetItem(icon, "", self.rows)
-                row.setCheckState(Qt.Checked)
-                self.paint_row(len(self.entries) - 1)
-        self.update_count()
-        self.owner.queue_tool.show()
-        self.owner.queue_tool.setChecked(True)
-        self.setVisible(not self.owner.focus_mode)
-        self.scope.setCurrentIndex(0)
-        self.rows.setCurrentRow(0)
-        return self.active >= 0
+            self.rows.addTopLevelItem(row)
+        close = QPushButton("×", objectName="close")
+        close.setFixedSize(22, 22)
+        close.setFocusPolicy(Qt.NoFocus)
+        close.setToolTip("Close image (Ctrl+W closes the current one)")
+        close.setAccessibleName(f"Close {entry.info.path.name}")
+        # Wait until the click is handled before the button itself is deleted.
+        close.clicked.connect(lambda: self.close_entries([entry]), Qt.QueuedConnection)
+        self.rows.setItemWidget(row, 1, close)
+        self.paint_row(entry)
 
-    def checked(self, item):
-        self.update_count()
-        self.paint_row(self.rows.row(item))
-        self.owner.update_annotation()
+    def row(self, entry):
+        return self.rows.topLevelItem(self.entries.index(entry))
 
-    def included(self, index):
-        return self.rows.item(index).checkState() == Qt.Checked
+    def selected(self):
+        return [e for e in self.entries if self.row(e).isSelected()]
 
-    def paint_row(self, index):
-        entry, row = self.entries[index], self.rows.item(index)
+    def targets(self):
+        """Several selected images, or every image when only the current one is selected."""
+        chosen = self.selected()
+        return chosen if len(chosen) > 1 else list(self.entries)
+
+    def update_actions(self):
+        self.title.setText(f"Images   {len(self.entries)}" if self.entries else "Images")
+        chosen = len(self.selected())
+        scope = f"{chosen} selected" if chosen > 1 else "all"
+        self.apply_button.setText(f"Apply to {scope}")
+        self.save_button.setText(f"Export {scope}")
+        for button in (self.apply_button, self.save_button):
+            button.setVisible(len(self.entries) > 1)
+
+    def paint_row(self, entry):
+        row = self.row(entry)
         ready = bool(entry.patch)
         state = entry.result or ("Ready" if ready else entry.reason)
-        color = "#73e3cc" if ready and state != "Failed" else "#f1be75"
-        if not self.included(index):
-            state, color = "Skipped", "#a2aebb"
-        with QSignalBlocker(self.rows):
-            def short(text):
-                return self.rows.fontMetrics().elidedText(text, Qt.ElideMiddle, 112)
+        color = "#73e3cc" if ready and entry.result != "Failed" else "#f1be75"
+        metrics = self.rows.fontMetrics()
 
-            row.setText(short(entry.info.path.name) + "\n" + short(state))
-            row.setToolTip(f"{entry.info.path}\n{state}")
-            row.setForeground(QColor(color))
+        def short(text):
+            return metrics.elidedText(text, Qt.ElideMiddle, 108)
 
-    def update_count(self):
-        count = sum(self.included(i) for i in range(len(self.entries)))
-        self.title.setText(f"Images   {count} / {len(self.entries)}")
+        row.setText(0, short(entry.info.path.name) + "\n" + short(state) + (" •" if entry.changed else ""))
+        note = "\nSettings changed since the last export" if entry.changed else ""
+        row.setToolTip(0, f"{entry.info.path}\n{state}{note}")
+        row.setForeground(0, QColor(color))
+
+    def show_menu(self, position):
+        chosen = self.selected()
+        if not chosen or not self.rows.itemAt(position):
+            return
+        menu = QMenu(self)
+        menu.setAttribute(Qt.WA_DeleteOnClose)
+        menu.addAction("Close" if len(chosen) == 1 else f"Close {len(chosen)} images",
+                       lambda: self.close_entries(chosen))
+        others = [e for e in self.entries if e not in chosen]
+        if others:
+            menu.addAction("Close others", lambda: self.close_entries(others))
+        menu.popup(self.rows.viewport().mapToGlobal(position))
 
     def capture(self):
-        if self.active >= 0 and not self.busy:
-            entry = self.entries[self.active]
+        if self.current and not self.busy:
+            entry = self.current
             entry.capture(self.owner.calibration, self.owner.editor)
             entry.limits, entry.depth = self.owner.limits, self.owner.depth
-            self.paint_row(self.active)
+            self.paint_row(entry)
 
-    def activate(self, index):
-        if index < 0 or index == self.active:
-            return
+    def row_changed(self, row, _=None):
+        if row:
+            self.activate(self.entries[self.rows.indexOfTopLevelItem(row)])
+
+    def select(self, entry, image=None):
+        """Make one image current and the only one selected."""
+        if not self.activate(entry, image):
+            return False
+        with QSignalBlocker(self.rows):
+            self.rows.setCurrentItem(self.row(entry), 0, QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows)
+        self.update_actions()
+        return True
+
+    def activate(self, entry, image=None):
+        if entry is self.current:
+            return True
         self.capture()
         self.busy = True
         try:
-            if self.owner.show_path(self.entries[index].info.path, self.entries[index]):
-                self.active = index
-            else:
-                with QSignalBlocker(self.rows):
-                    self.rows.setCurrentRow(self.active)
+            shown = self.owner.show_path(entry.info.path, entry, image)
         finally:
             self.busy = False
-        self.owner.update_annotation()
+        if shown:
+            self.current = entry
+            self.owner.update_annotation()
+        elif self.current:
+            with QSignalBlocker(self.rows):
+                self.rows.setCurrentItem(self.row(self.current))
+            self.update_actions()
+        return shown
 
-    def targets(self):
-        scope = self.scope.currentIndex()
-        profile = self.entries[self.active].edits.profile if self.active >= 0 else None
-        return [(i, e) for i, e in enumerate(self.entries)
-                if scope == 0 or (scope == 1 and self.rows.item(i).isSelected())
-                or (scope == 2 and profile and e.edits.profile == profile)]
+    def ask_unexported(self, changed):
+        """Return export, discard or cancel."""
+        box = QMessageBox(self.owner)
+        box.setWindowTitle("Unexported changes")
+        box.setTextFormat(Qt.PlainText)
+        box.setText("Export changes before closing?")
+        names = [f"•  {e.info.path.name}" for e in changed[:8]]
+        if len(changed) > 8:
+            names.append(f"and {len(changed) - 8} more")
+        blocked = [e for e in changed if not e.patch]
+        if blocked:
+            names.append(f"\n{len(blocked)} cannot be exported yet. {blocked[0].info.path.name}: {blocked[0].reason}")
+        box.setInformativeText("\n".join(names))
+        export_ = box.addButton("Export", QMessageBox.AcceptRole)
+        discard = box.addButton("Don't export", QMessageBox.DestructiveRole)
+        cancel = box.addButton(QMessageBox.Cancel)
+        export_.setEnabled(not blocked)
+        box.setDefaultButton(cancel if blocked else export_)
+        box.setEscapeButton(cancel)
+        box.exec()
+        clicked = box.clickedButton()
+        box.deleteLater()
+        return "export" if clicked is export_ else "discard" if clicked is discard else "cancel"
+
+    def may_close(self, entries):
+        """Ask once about every image with unexported changes."""
+        if self.owner.job is not None:
+            QMessageBox.information(self.owner, "Export in progress", "Wait for export to finish before closing.")
+            return False
+        self.capture()
+        changed = [e for e in entries if e.changed]
+        if not changed:
+            return True
+        reply = self.ask_unexported(changed)
+        return reply == "discard" or (reply == "export" and self.export_entries(changed, "tiff"))
+
+    def close_entries(self, entries):
+        entries = [e for e in entries if e in self.entries]
+        if not self.may_close(entries):
+            return False
+        kept = [e for e in self.entries if e not in entries]
+        following = []
+        if self.current in entries:
+            # Prefer the next image, then the previous ones.
+            position = self.active
+            following = [e for e in self.entries[position:] if e in kept]
+            following += [e for e in reversed(self.entries[:position]) if e in kept]
+            self.current = None
+        with QSignalBlocker(self.rows):
+            for entry in entries:
+                self.rows.takeTopLevelItem(self.entries.index(entry))
+                self.entries.remove(entry)
+        if self.current is None and not any(self.select(e) for e in following):
+            with QSignalBlocker(self.rows):
+                self.rows.setCurrentItem(None)
+            self.owner.show_empty()
+        self.update_actions()
+        return True
 
     def apply(self, action):
-        if self.active < 0:
+        if not self.current:
             return
         self.capture()
-        source = self.entries[self.active]
+        source = self.current
         edits = source.edits
-        targets = [(i, e) for i, e in self.targets()
-                   if self.included(i) and (i != self.active or action == "reset")]
-        if not targets:
-            QMessageBox.information(self.owner, "Apply", "Include at least one target image.")
-            return
+        targets = [e for e in self.targets() if e is not source or action == "reset"]
         if action in ("size", "both"):
             spacing = self.owner.editor.spacing
             if not spacing:
@@ -352,7 +469,7 @@ class Queue(QWidget):
             # explicit confirmation, and reject recorded differences regardless.
             proof = CalibrationProfile("Current", "", spacing, "Current",
                                        fingerprint=fingerprint(source.info))
-            compatible = [(i, e) for i, e in targets if
+            compatible = [e for e in targets if
                           (e.info.width, e.info.height) == (source.info.width, source.info.height)
                           and not contradictions(proof, e.info)
                           and not (edits.profile and contradictions(edits.profile, e.info, edits.candidate))]
@@ -363,10 +480,10 @@ class Queue(QWidget):
                        f"{len(compatible)} images? Confirm identical setup and image history. "
                        f"{len(targets)-len(compatible)} incompatible images will stay unchanged.")
             if not report_dialog(self.owner, "Confirm shared calibration", summary,
-                                 [str(e.info.path) for _, e in compatible], "Apply"):
+                                 [str(e.info.path) for e in compatible], "Apply"):
                 return
             targets = compatible
-        for i, entry in targets:
+        for entry in targets:
             updated = entry.edits
             if action in ("look", "both"):
                 updated = replace(updated, style=edits.style, length=edits.length, unit=edits.unit)
@@ -378,8 +495,8 @@ class Queue(QWidget):
                 updated = replace(updated, profile=edits.profile, candidate=candidate, pending=True,
                                   x=edits.x, y=edits.y, split=edits.split, pixel_unit=edits.pixel_unit)
             self.evaluate(entry, None if action == "reset" else updated)
-            self.paint_row(i)
-            if i == self.active:
+            self.paint_row(entry)
+            if entry is source:
                 self.busy = True
                 self.owner.editor.reset_image(entry.info)
                 self.owner.calibration.reset_image(entry.info)
@@ -390,10 +507,8 @@ class Queue(QWidget):
     def preflight(self):
         self.capture()
         ready, report = [], []
-        for i, entry in self.targets():
-            if not self.included(i):
-                reason = "Skipped"
-            elif not entry.patch:
+        for entry in self.targets():
+            if not entry.patch:
                 reason = entry.reason
             else:
                 try:
@@ -415,18 +530,21 @@ class Queue(QWidget):
 
     def review(self, mode):
         ready, report = self.preflight()
-        summary = f"{len(ready)} ready · {len(report)-len(ready)} skipped or blocked"
-        if not report_dialog(self.owner, "Review batch export", summary, report,
-                             "Export ready images…" if ready else None):
-            return
+        summary = f"{len(ready)} ready · {len(report)-len(ready)} blocked"
+        if report_dialog(self.owner, "Review export", summary, report,
+                         "Export ready images…" if ready else None):
+            self.export_entries(ready, mode)
+
+    def export_entries(self, ready, mode):
+        """Return True only if every image was written and verified."""
         folder = QFileDialog.getExistingDirectory(self.owner, "Separate output folder", self.owner.output_folder)
         if not folder:
-            return
+            return False
         try:
-            check_folder(folder, self.entries)
+            check_folder(folder, ready)
         except (ValueError, OSError) as exc:
             QMessageBox.warning(self.owner, "Output folder", str(exc))
-            return
+            return False
         job = BatchJob(ready, folder, mode)
         progress = QProgressDialog("Starting export…", "Stop after file", 0, len(ready), self.owner)
         progress.setMinimumDuration(0)
@@ -447,11 +565,14 @@ class Queue(QWidget):
         details, saved = [], 0
         for entry in ready:
             ok, detail = job.results.get(entry.info.path, (False, "Cancelled"))
+            if ok:
+                entry.saved = entry.edits
             entry.result = "Exported" if ok else "Cancelled" if detail == "Cancelled" else "Failed"
             saved += ok
             details.append(f"{entry.info.path.name} — {detail}")
-        for i in range(len(self.entries)):
-            self.paint_row(i)
+            self.paint_row(entry)
+        self.owner.show_title()
         if saved:
             self.owner.output_folder = folder
-        report_dialog(self.owner, "Batch results", f"Exported {saved} of {len(ready)} to {folder}", details)
+        report_dialog(self.owner, "Export results", f"Exported {saved} of {len(ready)} to {folder}", details)
+        return saved == len(ready)

@@ -112,9 +112,9 @@ def test_open_applies_only_a_unique_exact_match(window, paths):
     assert window.editor.spacing == Spacing(0.2, 0.2)
     assert window.calibration.profile == profile and window.export_button.isEnabled()
     window.settings = window.settings.toggle_archive(profile)
-    assert window.open_path(paths[0]) and window.editor.spacing is None
+    assert window.close_all() and window.open_path(paths[0]) and window.editor.spacing is None
     window.settings = Settings().put(profile).put(replace(profile, name="Twin", profile_id="twin"))
-    assert window.open_path(paths[0]) and window.editor.spacing is None
+    assert window.close_all() and window.open_path(paths[0]) and window.editor.spacing is None
     write_camera(paths[0])
     window.settings = Settings().put(saved(inspect_image(paths[0])))
     assert window.open_path(paths[0]) and window.editor.spacing is None
@@ -143,12 +143,12 @@ def test_match_brings_its_preset(window, paths):
     assert window.editor.annotation.geometry.width_px == 10
     # A length wider than the image reports the problem instead of exporting.
     window.settings = window.settings.put(replace(preset, length=2, unit="mm"))
-    assert window.open_path(paths[0])
+    assert window.close_all() and window.open_path(paths[0])
     assert window.editor.unit == "mm" and not window.export_button.isEnabled()
     assert "exceeds" in window.editor.message.text()
     # A missing preset leaves the current look alone.
     window.settings = Settings().put(profile)
-    assert window.open_path(paths[0]) and window.export_button.isEnabled()
+    assert window.close_all() and window.open_path(paths[0]) and window.export_button.isEnabled()
     assert window.editor.length.text() == "" and window.editor.label.isChecked()
 
 

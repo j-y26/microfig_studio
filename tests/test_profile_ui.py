@@ -62,7 +62,7 @@ def test_confirmed_override_can_be_saved(window, paths):
     dialog.store()
     assert window.calibration.profile and window.export_button.isEnabled()
     # Each later image still asks, because its own metadata disagrees.
-    assert window.open_path(paths[0])
+    assert window.close_all() and window.open_path(paths[0])
     assert window.calibration.pending and not window.export_button.isEnabled()
     assert window.status.text() == "Confirm calibration"
 

@@ -1,4 +1,4 @@
-"""Launch the desktop viewer with an optional TIFF path."""
+"""Launch the desktop viewer with an optional TIFF paths."""
 
 import os
 import sys
@@ -19,7 +19,7 @@ def main():
     window = MainWindow()
     window.show()
     if len(app.arguments()) > 1:
-        window.open_path(app.arguments()[1])
+        window.workspace.open(app.arguments()[1:])
     return app.exec()
 
 

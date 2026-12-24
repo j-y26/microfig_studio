@@ -153,12 +153,12 @@ class Viewer(QWidget):
                 font.setPixelSize(20)
                 painter.setFont(font)
                 painter.setPen(QColor("#E9EEF3"))
-                painter.drawText(self.rect().translated(0, -18), Qt.AlignCenter, "Drop a TIFF here")
+                painter.drawText(self.rect().translated(0, -18), Qt.AlignCenter, "Drop TIFFs here")
                 font.setPixelSize(14)
                 painter.setFont(font)
                 painter.setPen(QColor("#A2AEBB"))
                 painter.drawText(self.rect().translated(0, 18), Qt.AlignCenter,
-                                 "Open a single grayscale or RGB image")
+                                 "Open one or more grayscale or RGB images")
                 return
             painter.setRenderHint(QPainter.SmoothPixmapTransform,
                                   self.fitting or self.scale * self.devicePixelRatioF() < 1)

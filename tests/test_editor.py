@@ -132,7 +132,7 @@ def test_rgb_keeps_custom_color_and_gray_converts_it(window, editor, paths, monk
     bar = editor.annotation.rgba
     assert tuple(bar[-1, -1]) == (23, 193, 164, 255)
     # Appearance follows the next image, converted for grayscale.
-    assert window.open_path(paths[0])
+    assert window.close_all() and window.open_path(paths[0])
     assert editor.color.rgba() == (139, 139, 139, 255)
 
 
@@ -306,5 +306,6 @@ def test_one_pixel_size_or_separate_x_and_y(window, editor):
     assert editor.spacing.y == pytest.approx(0.2) and not calibration.y.isVisible()
     # A new image starts square again.
     calibration.non_square.click()
-    assert window.open_path(window.image.info.path)
+    path = window.image.info.path
+    assert window.close_all() and window.open_path(path)
     assert not calibration.non_square.isChecked() and calibration.y.text() == ""

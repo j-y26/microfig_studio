@@ -158,7 +158,8 @@ def test_profile_history_and_overrides(image_window, profile, monkeypatch):
     w.calibration.x.setText("500")
     assert w.editor.candidate is None and w.editor.spacing.x == 0.5
     assert w.settings.profiles == (profile,)
-    assert w.open_path(w.image.info.path)
+    path = w.image.info.path
+    assert w.close_all() and w.open_path(path)
     assert w.editor.spacing is None and w.editor.annotation is None
 
 

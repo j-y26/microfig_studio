@@ -7,11 +7,6 @@ from PySide6.QtGui import QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 
 STYLE = """
-#queue { background: #191d23; border-right: 1px solid #30363e; }
-#queue QListWidget { background: #14171c; border: none; }
-#queue QListWidget::item { padding: 7px 2px; border-bottom: 1px solid #262c34; }
-#queue QListWidget::item:selected { background: #29413f; }
-#queue QListWidget::item:focus { border-left: 2px solid #73e3cc; }
 QWidget { color: #e9eef3; font-size: 14px; }
 QMainWindow, QDialog, QMessageBox { background: #14171c; }
 QFrame#header, QFrame#tools, QScrollArea, QWidget#panel { background: #191d23; }
@@ -58,8 +53,14 @@ QCheckBox::indicator:checked { background: #73e3cc; border-color: #73e3cc; image
 QCheckBox::indicator:hover { border-color: #73e3cc; }
 QTreeWidget { outline: none; }
 QTreeWidget::item { padding: 5px 2px; }
-QTreeWidget::item:selected { background: #203d3e; color: #73e3cc; }
-QTreeWidget::branch:selected { background: #203d3e; }
+QDialog QTreeWidget::item:selected { background: #203d3e; color: #73e3cc; }
+QDialog QTreeWidget::branch:selected { background: #203d3e; }
+#images { background: #191d23; border-right: 1px solid #30363e; }
+#images QTreeWidget { background: #14171c; border: none; padding: 0; }
+#images QTreeWidget::item { padding: 7px 2px; border-bottom: 1px solid #262c34; }
+#images QTreeWidget::item:selected { background: #29413f; }
+QPushButton#close { padding: 0; color: #798492; font-size: 16px; }
+QPushButton#close:hover { background: #3a434e; color: #e9eef3; }
 QLineEdit:focus, QComboBox:focus { border-color: #73e3cc; }
 QDoubleSpinBox:disabled { color: #798492; }
 QTreeWidget, QPlainTextEdit, QLineEdit, QComboBox, QDoubleSpinBox, QSpinBox { background: #101317; padding: 4px 6px; border: 1px solid #30363e; border-radius: 5px; }

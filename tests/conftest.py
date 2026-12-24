@@ -12,6 +12,9 @@ def no_modal_dialogs(monkeypatch):
         def fail(*args, kind=kind):
             pytest.fail(f"Unexpected {kind}: {args[-1]}")
         monkeypatch.setattr(QMessageBox, kind, fail)
+    # Closing a window with edited images asks first. Tests of the prompt replace this.
+    from microfig_studio.ui.workspace import Workspace
+    monkeypatch.setattr(Workspace, "ask_unexported", lambda *_: "discard")
 
 
 @pytest.fixture
