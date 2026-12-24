@@ -484,7 +484,7 @@ class LibraryDialog(QDialog):
 
     def archive(self):
         if self.window.save_settings(self.window.settings.toggle_archive(self.item)):
-            self.window.find_matches()
+            self.window.library_changed()
             self.item = None
             self.reload()
 
@@ -538,7 +538,7 @@ class LibraryDialog(QDialog):
             QMessageBox.warning(self, "Library import failed", str(error))
             return
         if self.window.save_settings(merged):
-            self.window.find_matches()
+            self.window.library_changed()
             self.reload()
             profiles = len(merged.profiles) - len(current.profiles)
             presets = len(merged.presets) - len(current.presets)

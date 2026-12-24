@@ -10,6 +10,8 @@ from uuid import uuid4
 from PySide6.QtCore import QIODevice, QSaveFile
 
 from .calibration import CalibrationProfile, Fingerprint, Spacing, convert_length
+from .image_io import COMPRESSION
+from .naming import Options
 from .rendering import CORNERS, Style
 
 VERSION = 1
@@ -40,6 +42,7 @@ class Settings:
     appearance: Style = Style()
     output_folder: str = ""
     last_profile: str = ""
+    export: Options = Options()
     version: int = VERSION
 
     def unique(self, item):
@@ -126,6 +129,14 @@ def _style(data):
     return style
 
 
+def _export(data):
+    options = Options(**data)
+    if (not isinstance(options.pattern, str) or options.compression not in COMPRESSION
+            or type(options.same_folder) is not bool or type(options.overlay) is not bool):
+        raise ValueError("Invalid export options.")
+    return options
+
+
 def _profile(data):
     data["spacing"] = Spacing(**data["spacing"])
     if data.get("reference_size") is not None:
@@ -178,6 +189,8 @@ def decode(raw: bytes) -> Settings:
         data["archived"] = tuple(data["archived"])
         if "appearance" in data:
             data["appearance"] = _style(data["appearance"])
+        if "export" in data:
+            data["export"] = _export(data["export"])
         settings = Settings(**data)
         if (not isinstance(settings.output_folder, str) or not isinstance(settings.last_profile, str)
                 or "\x00" in settings.output_folder):
@@ -191,7 +204,7 @@ def encode(settings: Settings, *, portable=False) -> bytes:
     data = asdict(settings)
     if portable:
         # No local folder names or session choices in a shared library.
-        for key in ("appearance", "output_folder", "last_profile"):
+        for key in ("appearance", "output_folder", "last_profile", "export"):
             data.pop(key)
     raw = json.dumps(data, default=date.isoformat, allow_nan=False, indent=2,
                      ensure_ascii=False).encode()

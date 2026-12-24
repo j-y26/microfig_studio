@@ -41,17 +41,17 @@ QPushButton#action:focus { border-color: #73e3cc; }
 QPushButton#disclosure { text-align: left; padding: 6px 0; color: #a2aebb; }
 QPushButton#disclosure:hover { background: transparent; color: #e9eef3; }
 QPushButton#disclosure:checked { background: transparent; color: #e9eef3; }
-QPushButton#export:enabled { background: #73e3cc; color: #101c1b; font-weight: bold; padding-right: 22px; }
+QPushButton#export:enabled { background: #73e3cc; color: #101c1b; font-weight: bold; }
 QPushButton#export:hover:enabled { background: #93efdd; }
-QPushButton#export::menu-indicator { subcontrol-position: right center; right: 7px; }
 QMenu, QComboBox QAbstractItemView { background: #22272F; selection-background-color: #31534f; }
 QMenu::item { padding: 9px 16px; }
 QMenu::item:selected { background: #31534f; }
 QCheckBox { spacing: 8px; }
-QCheckBox::indicator { width: 15px; height: 15px; border: 1px solid #627589; border-radius: 4px; }
-QCheckBox::indicator:checked { background: #73e3cc; border-color: #73e3cc; image: url("CHECK"); }
+QCheckBox::indicator, QTreeWidget::indicator { width: 15px; height: 15px; border: 1px solid #627589; border-radius: 4px; }
+QCheckBox::indicator:checked, QTreeWidget::indicator:checked { background: #73e3cc; border-color: #73e3cc; image: url("CHECK"); }
 QCheckBox::indicator:hover { border-color: #73e3cc; }
 QTreeWidget { outline: none; }
+QHeaderView::section { background: #191d23; color: #a2aebb; border: none; border-bottom: 1px solid #30363e; padding: 6px; }
 QTreeWidget::item { padding: 5px 2px; }
 QDialog QTreeWidget::item:selected { background: #203d3e; color: #73e3cc; }
 QDialog QTreeWidget::branch:selected { background: #203d3e; }

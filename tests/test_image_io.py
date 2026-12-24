@@ -91,20 +91,13 @@ def test_damage(paths):
         load_image(source)
 
 
-def test_protected_destinations(paths, gradient):
-    source, output = paths
+def test_saving_beside_the_original(paths, gradient):
+    source, _ = paths
     tif.imwrite(source, gradient)
-    image = load_image(source)
-    nested = source.parent / "nested"
-    nested.mkdir()
-    for path in [source, source.with_name("copy.tif"), nested / "copy.tif"]:
-        with pytest.raises(ImageError, match="source folder"):
-            save_tiff(image, path)
-    output.write_bytes(b"existing")
-    with pytest.raises(FileExistsError):
-        save_tiff(image, output)
-    assert output.read_bytes() == b"existing"
-    np.testing.assert_array_equal(tif.imread(source), gradient, strict=True)
+    before = source.read_bytes()
+    target = save_tiff(load_image(source), source.with_name("copy.tif"))
+    np.testing.assert_array_equal(tif.imread(target), gradient, strict=True)
+    assert source.read_bytes() == before
 
 
 def test_failed_verification(paths, gradient, monkeypatch):
@@ -257,13 +250,102 @@ def test_lzw_rgb_strips(paths):
     np.testing.assert_array_equal(tif.imread(output), pixels, strict=True)
 
 
-def test_lzw_rejects_damaged_or_oversized_strip():
-    from microfig_studio.image_io import _decode_strip
+@pytest.mark.parametrize("compression", ["lzw", "zlib"])
+@pytest.mark.parametrize("damage", ["cut", "garbage"])
+def test_damaged_compressed_data_is_reported(paths, compression, damage):
+    """Never show missing data as black pixels, and never let a codec error escape."""
+    import struct
+    source, _ = paths
+    pixels = (np.arange(64 * 64 * 3) % 251).astype("u1").reshape(64, 64, 3)
+    tif.imwrite(source, pixels, photometric="rgb", compression=compression, rowsperstrip=16, byteorder="<")
+    with tif.TiffFile(source) as f:
+        page = f.pages[0]
+        offset, count, tag = page.dataoffsets[1], page.databytecounts[1], page.tags["StripByteCounts"]
+        size = tag.valuebytecount // tag.count
+    with source.open("r+b") as stream:
+        if damage == "cut":
+            stream.seek(tag.valueoffset + size)
+            stream.write(struct.pack("<H" if size == 2 else "<I", count // 2))
+        else:
+            stream.seek(offset + count // 2)
+            stream.write(b"\xff" * 40)
+    with pytest.raises(ImageError, match="Cannot read TIFF"):
+        load_image(source)
 
-    encoded = bytes.fromhex("80006050382416070100")
-    with pytest.raises(ValueError, match="end marker"):
-        _decode_strip(encoded[:-2], 18)
-    with pytest.raises(ValueError, match="Oversized"):
-        _decode_strip(encoded, 17)
-    with pytest.raises(ValueError, match="length"):
-        _decode_strip(encoded, 19)
+
+@pytest.mark.parametrize("compression,tag", [("none", "NONE"), ("lzw", "LZW"), ("zip", "ADOBE_DEFLATE")])
+@pytest.mark.parametrize("rgb", [False, True])
+def test_lossless_compression(paths, gradient, compression, tag, rgb):
+    source, output = paths
+    pixels = np.stack([gradient, gradient[::-1], gradient[:, ::-1]], axis=-1) if rgb else gradient
+    tif.imwrite(source, pixels, photometric="rgb" if rgb else "minisblack", iccprofile=b"icc",
+                resolution=((301, 2), (601, 2)), resolutionunit="INCH")
+    save_tiff(load_image(source), output, compression=compression)
+    with tif.TiffFile(output) as f:
+        assert f.pages[0].compression.name == tag
+    copy = load_image(output)
+    np.testing.assert_array_equal(copy.pixels, pixels, strict=True)
+    assert copy.icc_profile == b"icc" and copy.info.resolution == ((301, 2), (601, 2))
+
+
+def test_unknown_compression(paths, gradient):
+    source, output = paths
+    tif.imwrite(source, gradient)
+    with pytest.raises(ImageError, match="compression"):
+        save_tiff(load_image(source), output, compression="jpeg")
+
+
+def test_overwrite_only_when_asked_and_only_after_verification(paths, gradient, monkeypatch):
+    source, output = paths
+    tif.imwrite(source, gradient)
+    image = load_image(source)
+    output.write_bytes(b"existing")
+    with pytest.raises(FileExistsError):
+        save_tiff(image, output)
+    write = tif.imwrite
+    monkeypatch.setattr(tif, "imwrite", lambda path, pixels, **kw: write(path, np.zeros_like(pixels), **kw))
+    with pytest.raises(ImageError, match="verification"):
+        save_tiff(image, output, overwrite=True)
+    assert output.read_bytes() == b"existing" and list(output.parent.iterdir()) == [output]
+    monkeypatch.undo()
+    save_tiff(image, output, overwrite=True)
+    np.testing.assert_array_equal(tif.imread(output), gradient, strict=True)
+    assert list(output.parent.iterdir()) == [output]
+
+
+def test_originals_are_never_overwritten(paths, gradient, tmp_path):
+    source, output = paths
+    tif.imwrite(source, gradient)
+    other = source.with_name("other.tif")
+    tif.imwrite(other, gradient)
+    before = source.read_bytes(), other.read_bytes()
+    image = load_image(source)
+    with pytest.raises(ImageError, match="original"):
+        save_tiff(image, source, overwrite=True)
+    with pytest.raises(ImageError, match="original"):
+        save_tiff(image, other, overwrite=True, protected=[other])
+    # The same file reached by another name.
+    alias = tmp_path / "alias"
+    try:
+        alias.symlink_to(source.parent, target_is_directory=True)
+    except OSError:
+        pytest.skip("Links need extra rights here")
+    with pytest.raises(ImageError, match="original"):
+        save_tiff(image, alias / source.name, overwrite=True)
+    assert before == (source.read_bytes(), other.read_bytes())
+
+
+def test_drive_without_hard_links(paths, gradient, monkeypatch):
+    import os
+    source, output = paths
+    tif.imwrite(source, gradient)
+
+    def refuse(*_):
+        raise OSError("Operation not supported")
+
+    monkeypatch.setattr(os, "link", refuse)
+    save_tiff(load_image(source), output)
+    np.testing.assert_array_equal(tif.imread(output), gradient, strict=True)
+    with pytest.raises(FileExistsError):
+        save_tiff(load_image(source), output)
+    assert list(output.parent.iterdir()) == [output]

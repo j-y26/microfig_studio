@@ -6,9 +6,10 @@ import tifffile as tif
 from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QColorDialog, QFileDialog, QMessageBox
+from PySide6.QtWidgets import QColorDialog
 
 from microfig_studio.rendering import CORNERS
+from microfig_studio.ui.export import ExportDialog
 
 
 @pytest.fixture
@@ -81,7 +82,7 @@ def test_no_stale_bar(window, editor, paths):
     tif.imwrite(other, np.ones((256, 512), dtype="uint8"))
     assert window.open_path(other)
     assert window.calibration.x.text() == window.calibration.y.text() == editor.length.text() == ""
-    assert window.viewer.annotation is None and not window.export_button.isEnabled()
+    assert window.viewer.annotation is None and not window.workspace.current.patch
     assert editor.label.isChecked()
 
 
@@ -136,23 +137,7 @@ def test_rgb_keeps_custom_color_and_gray_converts_it(window, editor, paths, monk
     assert editor.color.rgba() == (139, 139, 139, 255)
 
 
-def run_export(window, folder, mode, qt, monkeypatch):
-    messages = []
-    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *_: str(folder))
-    monkeypatch.setattr(QMessageBox, "information", lambda _, title, msg: messages.append((title, msg)))
-    monkeypatch.setattr(QMessageBox, "warning", lambda _, title, msg: messages.append((title, msg)))
-    action = window.export_button.menu().actions()[mode]
-    action.trigger()
-    if folder:
-        assert not window.export_button.isEnabled()
-        assert window.job.wait(5000)
-        qt.processEvents()
-    assert window.job is None and window.export_button.isEnabled()
-    return messages
-
-
-@pytest.mark.parametrize("mode", [0, 1, 2])
-def test_export_matches_preview(window, editor, paths, qt, monkeypatch, mode):
+def test_export_matches_preview(window, editor, paths, qt):
     source, output = paths
     original = source.read_bytes()
     window.fit_intensity()
@@ -169,33 +154,20 @@ def test_export_matches_preview(window, editor, paths, qt, monkeypatch, mode):
     assert screen.pixelColor(origin + patch.x, origin + patch.y).red() == 255
     assert screen.pixelColor(origin + patch.x - 1, origin + patch.y).red() != 255
     assert window.viewer.annotation is patch
-    folder = output.parent
-    result = run_export(window, folder, mode, qt, monkeypatch)
-    assert result[0][0] == "Export verified"
-    tiff = folder / f"{source.stem}_sb.tif"
-    png = folder / f"{source.stem}_overlay.png"
-    assert tiff.exists() == (mode != 1)
-    assert png.exists() == (mode != 0)
+    dialog = ExportDialog(window.workspace)
+    dialog.overlay.setChecked(True)
+    dialog.accept()
+    tiff = source.with_name(f"{source.stem}_scaled_20um.tif")
+    png = source.with_name(f"{source.stem}_scaled_20um_overlay.png")
     mask = np.zeros((256, 512), dtype=bool)
     mask[249:253, 409:509] = True
-    if png.exists():
-        canvas = QImage(str(png)).convertToFormat(QImage.Format_RGBA8888)
-        rgba = np.frombuffer(canvas.constBits(), dtype=np.uint8).reshape(256, 512, 4)
-        assert np.array_equal(rgba[..., 3] > 0, mask)
-    if tiff.exists():
-        samples = tif.imread(tiff)
-        assert np.all(samples[mask] == 65535)
-        np.testing.assert_array_equal(samples[~mask], window.image.pixels[~mask], strict=True)
+    canvas = QImage(str(png)).convertToFormat(QImage.Format_RGBA8888)
+    rgba = np.frombuffer(canvas.constBits(), dtype=np.uint8).reshape(256, 512, 4)
+    assert np.array_equal(rgba[..., 3] > 0, mask)
+    samples = tif.imread(tiff)
+    assert np.all(samples[mask] == 65535)
+    np.testing.assert_array_equal(samples[~mask], window.image.pixels[~mask], strict=True)
     assert source.read_bytes() == original
-
-
-def test_cancel_and_blocked_destination(window, editor, paths, qt, monkeypatch):
-    window.calibration.x.setText("0.2")
-    assert not run_export(window, "", 2, qt, monkeypatch)
-    source, _ = paths
-    result = run_export(window, source.parent, 2, qt, monkeypatch)
-    assert result[0][0] == "Export incomplete" and "source folder" in result[0][1]
-    assert list(source.parent.iterdir()) == [source]
 
 
 def test_calibration_and_appearance_are_independent(window, editor):

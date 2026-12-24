@@ -3,19 +3,21 @@
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from PySide6.QtCore import QItemSelectionModel, QSignalBlocker, QSize, Qt, QThread, Signal
+from PySide6.QtCore import QItemSelectionModel, QSignalBlocker, QSize, Qt
 from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (
-    QAbstractItemView, QDialog, QDialogButtonBox, QFileDialog, QHeaderView, QLabel, QMenu, QMessageBox,
-    QPlainTextEdit, QProgressDialog, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QAbstractItemView, QHeaderView, QLabel, QMenu, QMessageBox, QProgressDialog, QPushButton, QTreeWidget,
+    QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from ..calibration import CalibrationProfile, Candidate
+from ..calibration import CalibrationProfile, Candidate, Spacing
 from ..image_io import load_image
-from ..matching import contradictions, find, fingerprint
+from ..matching import find
 from ..models import ImageInfo
-from ..rendering import Annotation, Style, export
+from ..rendering import Annotation, Style
+from .apply import ApplyDialog
 from .editor import CalibrationEditor, ScaleBarEditor
+from .export import ExportDialog, report_dialog
 from .viewer import data_depth, preview
 
 
@@ -70,6 +72,7 @@ class Entry:
     defaults: Edits  # The look on screen when this image was opened
     edits: Edits = None
     saved: Edits = None  # As opened or last exported
+    spacing: Spacing | None = None  # Accepted pixel size
     patch: Annotation | None = None
     reason: str = ""
     result: str = ""
@@ -85,73 +88,13 @@ class Entry:
         edits = Edits.read(panel, bar)
         if edits != self.edits:
             self.result = ""
-        self.edits, self.patch = edits, bar.annotation
+        self.edits, self.patch, self.spacing = edits, bar.annotation, bar.spacing
         self.reason = "Confirm size" if panel.pending else (
             "Needs pixel size" if not bar.spacing else bar.message.text())
 
     def check(self):
         if stamp(self.info.path) != self.version:
             raise ValueError("The file changed on disk. Open it again to use the new version.")
-
-
-def check_folder(folder, entries):
-    target = Path(folder).resolve(strict=True)
-    if not target.is_dir() or any(target.is_relative_to(e.info.path.parent) for e in entries):
-        raise ValueError("Choose a folder outside every source directory.")
-
-
-def report_dialog(parent, title, summary, lines, action=None):
-    """Keep long paths scrollable and visible before the user commits to several files."""
-    dialog = QDialog(parent)
-    dialog.setAttribute(Qt.WA_DeleteOnClose)
-    dialog.setWindowTitle(title)
-    dialog.resize(680, 380)
-    layout = QVBoxLayout(dialog)
-    message = QLabel()
-    message.setTextFormat(Qt.PlainText)
-    message.setWordWrap(True)
-    message.setText(summary)
-    layout.addWidget(message)
-    details = QPlainTextEdit()
-    details.setReadOnly(True)
-    details.setPlainText("\n\n".join(lines))
-    layout.addWidget(details)
-    buttons = QDialogButtonBox(QDialogButtonBox.Cancel if action else QDialogButtonBox.Close)
-    if action:
-        buttons.addButton(action, QDialogButtonBox.AcceptRole)
-        buttons.button(QDialogButtonBox.Cancel).setDefault(True)
-    buttons.accepted.connect(dialog.accept)
-    buttons.rejected.connect(dialog.reject)
-    layout.addWidget(buttons)
-    return dialog.exec() == QDialog.Accepted
-
-
-class BatchJob(QThread):
-    """Process a frozen plan sequentially. Never interrupt a file being verified."""
-    progress = Signal(int, str)
-
-    def __init__(self, entries, folder, mode):
-        super().__init__()
-        self.entries = [replace(e) for e in entries]
-        self.folder, self.mode = folder, mode
-        self.results = {}
-
-    def run(self):
-        for index, entry in enumerate(self.entries):
-            if self.isInterruptionRequested():
-                break
-            path = entry.info.path
-            self.progress.emit(index, path.name)
-            try:
-                entry.check()
-                image = load_image(path)
-                entry.check()
-                paths = export(image, entry.patch, self.folder, self.mode)
-                del image
-                self.results[path] = (True, ", ".join(p.name for p in paths))
-            except Exception as exc:
-                detail = str(exc) or type(exc).__name__
-                self.results[path] = (False, "\n".join([detail, *getattr(exc, "__notes__", [])]))
 
 
 class Workspace(QWidget):
@@ -184,22 +127,10 @@ class Workspace(QWidget):
         self.rows.currentItemChanged.connect(self.row_changed)
         self.rows.itemSelectionChanged.connect(self.update_actions)
         layout.addWidget(self.rows)
-        self.apply_button = QPushButton("Apply to all")
-        self.apply_button.setToolTip("Copy settings from the current image to the others")
-        menu = QMenu(self.apply_button)
-        for title, action in [("Appearance and length", "look"), ("Calibration…", "size"),
-                              ("Both…", "both"), ("Reset to opening settings", "reset")]:
-            menu.addAction(title).triggered.connect(lambda checked=False, a=action: self.apply(a))
-        self.apply_button.setMenu(menu)
+        self.apply_button = QPushButton("Apply to all…", objectName="action")
+        self.apply_button.setToolTip("Copy settings from the current image. Shows every change first.")
+        self.apply_button.clicked.connect(lambda: self.apply())
         layout.addWidget(self.apply_button)
-        self.save_button = QPushButton("Export all", objectName="action")
-        self.save_button.setToolTip("Review the images before exporting them together")
-        menu = QMenu(self.save_button)
-        for title, mode in [("Annotated TIFF", "tiff"), ("Transparent PNG", "overlay"),
-                            ("TIFF + PNG", "both")]:
-            menu.addAction(title).triggered.connect(lambda checked=False, m=mode: self.review(m))
-        self.save_button.setMenu(menu)
-        layout.addWidget(self.save_button)
         # Use the same widgets offscreen so validation, unit conversion, profile
         # conflicts and grayscale colors agree exactly with the live inspector.
         self.panel, self.bar = CalibrationEditor(), ScaleBarEditor()
@@ -214,18 +145,20 @@ class Workspace(QWidget):
     def active(self):
         return self.entries.index(self.current) if self.current else -1
 
+    def matches(self, entry):
+        settings = self.owner.settings
+        return find([p for p in settings.profiles if p.profile_id not in settings.archived], entry.info)
+
     def evaluate(self, entry, edits=None):
         panel, bar = self.panel, self.bar
         bar.reset_image(entry.info)
         panel.reset_image(entry.info)
         if edits is None:
             entry.defaults.restore(panel, bar)
-            settings = self.owner.settings
-            profiles = [p for p in settings.profiles if p.profile_id not in settings.archived]
-            exact = find(profiles, entry.info).exact
+            exact = self.matches(entry).exact
             if len(exact) == 1:
                 profile = exact[0]
-                preset = settings.preset(profile)
+                preset = self.owner.settings.preset(profile)
                 if preset:
                     bar.apply_preset(preset)
                 panel.apply_profile(profile, profile.for_image(entry.info, history="unchanged"))
@@ -322,16 +255,26 @@ class Workspace(QWidget):
     def update_actions(self):
         self.title.setText(f"Images   {len(self.entries)}" if self.entries else "Images")
         chosen = len(self.selected())
-        scope = f"{chosen} selected" if chosen > 1 else "all"
-        self.apply_button.setText(f"Apply to {scope}")
-        self.save_button.setText(f"Export {scope}")
-        for button in (self.apply_button, self.save_button):
-            button.setVisible(len(self.entries) > 1)
+        others = len([e for e in self.targets() if e is not self.current])
+        self.apply_button.setText(f"Apply to {others} selected…" if chosen > 1 else "Apply to all…")
+        self.apply_button.setVisible(len(self.entries) > 1)
+
+    def label(self, entry):
+        """Add the folder only when open images share a name."""
+        path = entry.info.path
+        shared = sum(e.info.path.name == path.name for e in self.entries) > 1
+        return f"{path.parent.name}/{path.name}" if shared else path.name
+
+    def state(self, entry):
+        if entry.result or entry.patch:
+            return entry.result or "Ready"
+        if entry.reason == "Needs pixel size" and any(self.matches(entry)):
+            return "Choose profile"
+        return entry.reason
 
     def paint_row(self, entry):
         row = self.row(entry)
-        ready = bool(entry.patch)
-        state = entry.result or ("Ready" if ready else entry.reason)
+        ready, state = bool(entry.patch), self.state(entry)
         color = "#73e3cc" if ready and entry.result != "Failed" else "#f1be75"
         metrics = self.rows.fontMetrics()
 
@@ -354,6 +297,8 @@ class Workspace(QWidget):
         others = [e for e in self.entries if e not in chosen]
         if others:
             menu.addAction("Close others", lambda: self.close_entries(others))
+        menu.addSeparator()
+        menu.addAction("Reset to opening settings", lambda: self.reset(chosen))
         menu.popup(self.rows.viewport().mapToGlobal(position))
 
     def capture(self):
@@ -428,7 +373,10 @@ class Workspace(QWidget):
         if not changed:
             return True
         reply = self.ask_unexported(changed)
-        return reply == "discard" or (reply == "export" and self.export_entries(changed, "tiff"))
+        if reply == "export":
+            ExportDialog(self, changed).exec()
+            return not any(e.changed for e in changed)  # Skipped, failed or cancelled
+        return reply == "discard"
 
     def close_entries(self, entries):
         entries = [e for e in entries if e in self.entries]
@@ -453,126 +401,40 @@ class Workspace(QWidget):
         self.update_actions()
         return True
 
-    def apply(self, action):
-        if not self.current:
+    def apply(self):
+        others = [e for e in self.targets() if e is not self.current]
+        if self.current and others:
+            ApplyDialog(self, self.current, others).exec()
+
+    def reset(self, entries):
+        for entry in entries:
+            self.evaluate(entry)
+            self.paint_row(entry)
+            self.reload(entry)
+
+    def reload(self, entry):
+        """Show settings that were changed from outside the inspector."""
+        if entry is not self.current:
             return
+        self.busy = True
+        self.owner.editor.reset_image(entry.info)
+        self.owner.calibration.reset_image(entry.info)
+        entry.edits.restore(self.owner.calibration, self.owner.editor)
+        self.busy = False
+        self.owner.update_annotation()
+
+    def match_open(self):
+        """Give a new profile to open images it matches exactly. Never replace a measurement."""
         self.capture()
-        source = self.current
-        edits = source.edits
-        targets = [e for e in self.targets() if e is not source or action == "reset"]
-        if action in ("size", "both"):
-            spacing = self.owner.editor.spacing
-            if not spacing:
-                QMessageBox.warning(self.owner, "Calibration", "Confirm the current calibration first.")
-                return
-            # Equal dimensions alone do not certify a common acquisition. Require
-            # explicit confirmation, and reject recorded differences regardless.
-            proof = CalibrationProfile("Current", "", spacing, "Current",
-                                       fingerprint=fingerprint(source.info))
-            compatible = [e for e in targets if
-                          (e.info.width, e.info.height) == (source.info.width, source.info.height)
-                          and not contradictions(proof, e.info)
-                          and not (edits.profile and contradictions(edits.profile, e.info, edits.candidate))]
-            if not compatible:
-                QMessageBox.warning(self.owner, "Calibration", "No compatible targets. Check size and acquisition.")
-                return
-            summary = (f"Apply {spacing.x:.7g} µm/px in X from {source.info.path.name} to "
-                       f"{len(compatible)} images? Confirm identical setup and image history. "
-                       f"{len(targets)-len(compatible)} incompatible images will stay unchanged.")
-            if not report_dialog(self.owner, "Confirm shared calibration", summary,
-                                 [str(e.info.path) for e in compatible], "Apply"):
-                return
-            targets = compatible
-        for entry in targets:
-            updated = entry.edits
-            if action in ("look", "both"):
-                updated = replace(updated, style=edits.style, length=edits.length, unit=edits.unit)
-            if action in ("size", "both"):
-                candidate = replace(edits.candidate, image=entry.info) if edits.candidate else None
-                if candidate and not edits.profile:
-                    # A measurement copied from another image is not local OME evidence.
-                    candidate = replace(candidate, source="Shared calibration")
-                updated = replace(updated, profile=edits.profile, candidate=candidate, pending=True,
-                                  x=edits.x, y=edits.y, split=edits.split, pixel_unit=edits.pixel_unit)
-            self.evaluate(entry, None if action == "reset" else updated)
+        for entry in self.entries:
+            exact = self.matches(entry).exact
+            if len(exact) == 1 and not (entry.spacing or entry.edits.pending or entry.edits.x or entry.edits.y):
+                if entry.changed:
+                    # Keep the look and length already chosen for this image.
+                    candidate = exact[0].for_image(entry.info, history="unchanged")
+                    self.evaluate(entry, replace(entry.edits, profile=exact[0], candidate=candidate, pending=True))
+                else:
+                    self.evaluate(entry)
+                    entry.saved = entry.edits
+                self.reload(entry)
             self.paint_row(entry)
-            if entry is source:
-                self.busy = True
-                self.owner.editor.reset_image(entry.info)
-                self.owner.calibration.reset_image(entry.info)
-                entry.edits.restore(self.owner.calibration, self.owner.editor)
-                self.busy = False
-                self.owner.update_annotation()
-
-    def preflight(self):
-        self.capture()
-        ready, report = [], []
-        for entry in self.targets():
-            if not entry.patch:
-                reason = entry.reason
-            else:
-                try:
-                    entry.check()
-                    ready.append(entry)
-                    profile = entry.edits.profile
-                    source = profile.name if profile else (
-                        entry.edits.candidate.source if entry.edits.candidate else "Manual")
-                    geometry = entry.patch.geometry
-                    reason = f"{source} · {geometry.requested_um:g} µm → {geometry.width_px} px"
-                    if geometry.target_px < 1:
-                        reason += " · rounded from below one pixel"
-                    if entry.info.acquisition.warning:
-                        reason += " · " + entry.info.acquisition.warning
-                except (ValueError, OSError) as exc:
-                    reason = str(exc)
-            report.append(f"{entry.info.path} — {reason}")
-        return ready, report
-
-    def review(self, mode):
-        ready, report = self.preflight()
-        summary = f"{len(ready)} ready · {len(report)-len(ready)} blocked"
-        if report_dialog(self.owner, "Review export", summary, report,
-                         "Export ready images…" if ready else None):
-            self.export_entries(ready, mode)
-
-    def export_entries(self, ready, mode):
-        """Return True only if every image was written and verified."""
-        folder = QFileDialog.getExistingDirectory(self.owner, "Separate output folder", self.owner.output_folder)
-        if not folder:
-            return False
-        try:
-            check_folder(folder, ready)
-        except (ValueError, OSError) as exc:
-            QMessageBox.warning(self.owner, "Output folder", str(exc))
-            return False
-        job = BatchJob(ready, folder, mode)
-        progress = QProgressDialog("Starting export…", "Stop after file", 0, len(ready), self.owner)
-        progress.setMinimumDuration(0)
-
-        def show_progress(index, name):
-            progress.setLabelText(f"{index+1} / {len(ready)}   {name}")
-            progress.setValue(index)
-
-        job.progress.connect(show_progress)
-        progress.canceled.connect(job.requestInterruption)
-        job.finished.connect(progress.accept)
-        job.start()
-        progress.exec()
-        if job.isRunning():
-            job.requestInterruption()
-        job.wait()
-        progress.deleteLater()
-        details, saved = [], 0
-        for entry in ready:
-            ok, detail = job.results.get(entry.info.path, (False, "Cancelled"))
-            if ok:
-                entry.saved = entry.edits
-            entry.result = "Exported" if ok else "Cancelled" if detail == "Cancelled" else "Failed"
-            saved += ok
-            details.append(f"{entry.info.path.name} — {detail}")
-            self.paint_row(entry)
-        self.owner.show_title()
-        if saved:
-            self.owner.output_folder = folder
-        report_dialog(self.owner, "Export results", f"Exported {saved} of {len(ready)} to {folder}", details)
-        return saved == len(ready)

@@ -44,7 +44,7 @@ def main():
     # Synthetic scale only. One horizontal ring interval represents 16 µm.
     calibration = Calibration((Candidate(image.info, Spacing(0.125), "Synthetic grid"),))
     patch = render(calibration, 16, style=LABELED_WHITE)
-    _, annotated = export(image, patch, folder)
+    annotated, _ = export(image, patch, folder / "rings_scaled_16um.tif", overlay=True)
 
     # A browser-friendly preview of the decoded 8-bit demo TIFF.
     rgb = tifffile.imread(annotated)

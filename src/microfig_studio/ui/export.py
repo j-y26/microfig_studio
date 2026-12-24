@@ -1,0 +1,425 @@
+"""One export window for one or many images. Writing happens on a worker, one verified file at a time."""
+
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+from PySide6.QtCore import QSignalBlocker, Qt, QThread, Signal
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import (
+    QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHeaderView,
+    QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QProgressDialog, QPushButton, QTreeWidget, QTreeWidgetItem,
+    QVBoxLayout,
+)
+
+from ..calibration import convert_length
+from ..image_io import is_original, load_image
+from ..matching import fingerprint, lens
+from ..naming import TOKENS, Options, clean, output_name, unique
+from ..rendering import export, format_length, overlay_path
+
+FORMATS = [("Uncompressed", "none"), ("LZW", "lzw"), ("ZIP", "zip")]
+
+
+@dataclass(frozen=True, eq=False)
+class Output:
+    entry: object
+    target: Path | None
+    problem: str = ""
+    overwrite: bool = False
+
+    def existing(self, overlay):
+        """Files that this output would replace."""
+        paths = [self.target] + ([overlay_path(self.target)] if overlay else [])
+        return [p for p in paths if p.exists() or p.is_symlink()]
+
+
+def report_dialog(parent, title, summary, lines):
+    """Keep long lists and paths scrollable."""
+    dialog = QDialog(parent)
+    dialog.setAttribute(Qt.WA_DeleteOnClose)
+    dialog.setWindowTitle(title)
+    dialog.resize(680, 380)
+    layout = QVBoxLayout(dialog)
+    message = QLabel(summary)
+    message.setTextFormat(Qt.PlainText)
+    message.setWordWrap(True)
+    layout.addWidget(message)
+    details = QPlainTextEdit("\n\n".join(lines))
+    details.setReadOnly(True)
+    layout.addWidget(details)
+    buttons = QDialogButtonBox(QDialogButtonBox.Close)
+    buttons.rejected.connect(dialog.reject)
+    layout.addWidget(buttons)
+    dialog.exec()
+
+
+def outputs(workspace, entries, options, folder, names):
+    """Plan every file, including names typed by hand, before anything is written."""
+    planned = []
+    for entry in entries:
+        name, problem = "", ""
+        try:
+            if entry.patch is None:
+                raise ValueError(workspace.state(entry))
+            entry.check()
+            if entry in names:
+                name = clean(names[entry])
+            else:
+                profile = entry.edits.profile
+                objective = lens(profile and profile.objective or fingerprint(entry.info).objective)
+                name = output_name(options.pattern, entry.info, entry.patch.geometry.requested_um,
+                                   entry.edits.unit, objective, entry.spacing)
+        except (ValueError, OSError) as error:
+            problem = str(error)
+        planned.append((entry, entry.info.path.parent if options.same_folder else Path(folder), name, problem))
+    # Files of one export must not replace each other. Only the same folder can clash.
+    chosen = {}
+    for place in {p for _, p, _, _ in planned}:
+        group = [(entry, name) for entry, p, name, _ in planned if p == place and name]
+        chosen.update(zip([e for e, _ in group], unique([n for _, n in group])))
+    originals = [e.info.path for e in workspace.entries]
+    result = []
+    for entry, place, name, problem in planned:
+        target = place / f"{chosen[entry]}.tif" if name else None
+        if target and is_original(target, originals):
+            problem = "This is an open original. Choose another name."
+        result.append(Output(entry, target, problem))
+    return result
+
+
+class ExportJob(QThread):
+    """Process a frozen plan in order. Never interrupt a file being verified."""
+    progress = Signal(int, str)
+
+    def __init__(self, planned, options, protected):
+        super().__init__()
+        self.items = [(o, o.entry.patch) for o in planned]
+        self.options, self.protected = options, protected
+        self.results = {}
+
+    def run(self):
+        for index, (output, patch) in enumerate(self.items):
+            if self.isInterruptionRequested():
+                break
+            entry, path = output.entry, output.entry.info.path
+            self.progress.emit(index, path.name)
+            try:
+                entry.check()
+                image = load_image(path)
+                entry.check()
+                paths = export(image, patch, output.target, compression=self.options.compression,
+                               overlay=self.options.overlay, overwrite=output.overwrite, protected=self.protected)
+                del image
+                self.results[path] = (True, ", ".join(map(str, paths)))
+            except FileExistsError as exc:
+                self.results[path] = (False, f"{exc} was created in the meantime. Export again to replace it.")
+            except Exception as exc:
+                detail = str(exc) or type(exc).__name__
+                self.results[path] = (False, "\n".join([detail, *getattr(exc, "__notes__", [])]))
+
+
+class ExportDialog(QDialog):
+    def __init__(self, workspace, entries=None):
+        super().__init__(workspace.owner)
+        workspace.capture()
+        self.workspace, self.window_ = workspace, workspace.owner
+        self.names, self.skipped, self.outputs = {}, set(), []
+        self.chosen_folder = self.window_.output_folder
+        saved = self.window_.export_options
+        self.setWindowTitle("Export")
+        layout = QVBoxLayout(self)
+        layout.setSpacing(12)
+        self.form = form = QFormLayout()
+        form.setVerticalSpacing(10)
+        layout.addLayout(form)
+
+        self.scope = QComboBox()
+        self.scopes = []
+        if entries is None:
+            chosen = workspace.selected()
+            self.add_scope("This image", [workspace.current])
+            if len(chosen) > 1:
+                self.add_scope(f"{len(chosen)} selected", chosen)
+                self.scope.setCurrentIndex(1)
+            if len(workspace.entries) > 1:
+                self.add_scope(f"All {len(workspace.entries)} open images", list(workspace.entries))
+        else:
+            self.add_scope("", list(entries))
+        form.addRow("Images", self.scope)
+        form.setRowVisible(self.scope, len(self.scopes) > 1)
+
+        self.folder = QComboBox()
+        self.fill_folders(not saved.same_folder)
+        self.folder.activated.connect(self.pick_folder)
+        form.addRow("Folder", self.folder)
+        self.name = QLineEdit()
+        self.name.textEdited.connect(self.rename)
+        form.addRow("Name", self.name)
+        self.compression = QComboBox()
+        for title, value in FORMATS:
+            self.compression.addItem(title, value)
+        self.compression.setCurrentIndex(self.compression.findData(saved.compression))
+        self.compression.setToolTip("All are lossless. ZIP is usually smallest. LZW can enlarge 16-bit images.")
+        form.addRow("TIFF", self.compression)
+        self.overlay = QCheckBox("Also save the scale bar alone as a transparent PNG")
+        self.overlay.setChecked(saved.overlay)
+        self.overlay.toggled.connect(self.refresh)
+        layout.addWidget(self.overlay)
+
+        self.more = QPushButton("Name pattern ▸", objectName="disclosure")
+        self.more.setCheckable(True)
+        layout.addWidget(self.more)
+        self.pattern = QLineEdit(saved.pattern)
+        self.pattern.setToolTip("The default name of every export")
+        self.pattern.textChanged.connect(self.refresh)
+        self.pattern.hide()
+        layout.addWidget(self.pattern)
+        self.help = QLabel("Use " + ", ".join(f"{{{t}}}" for t in TOKENS) + ". Unknown values are left out.",
+                           objectName="muted")
+        self.help.hide()
+        layout.addWidget(self.help)
+        for widget in (self.pattern, self.help):
+            self.more.toggled.connect(widget.setVisible)
+        self.more.toggled.connect(lambda on: self.more.setText(f"Name pattern {'▾' if on else '▸'}"))
+        self.more.toggled.connect(self.fit)
+
+        self.rows = QTreeWidget()
+        self.rows.setHeaderLabels(["Image", "Save as", ""])
+        self.rows.setRootIsDecorated(False)
+        self.rows.setSelectionMode(QAbstractItemView.NoSelection)
+        self.rows.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.rows.setToolTip("Double-click a name to change it.")
+        self.rows.header().setSectionResizeMode(QHeaderView.Interactive)
+        self.rows.header().resizeSection(0, 220)
+        self.rows.header().resizeSection(1, 280)
+        self.rows.itemDoubleClicked.connect(self.edit_name)
+        self.rows.itemChanged.connect(self.row_edited)
+        layout.addWidget(self.rows, 1)
+        self.note = QLabel(objectName="muted")
+        self.note.setTextFormat(Qt.PlainText)
+        self.note.setWordWrap(True)
+        layout.addWidget(self.note)
+        buttons = QDialogButtonBox(QDialogButtonBox.Cancel)
+        self.go = buttons.addButton("Export", QDialogButtonBox.AcceptRole)
+        self.go.setObjectName("action")
+        self.go.setDefault(True)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self.scope.currentIndexChanged.connect(self.show_scope)
+        self.show_scope()
+
+    def add_scope(self, title, entries):
+        self.scopes.append(entries)
+        self.scope.addItem(title)
+
+    def fill_folders(self, use_chosen):
+        self.folder.clear()
+        self.folder.addItem("Same folder as the original", "")
+        if self.chosen_folder and Path(self.chosen_folder).is_dir():
+            self.folder.addItem(self.chosen_folder, self.chosen_folder)
+        self.folder.addItem("Choose folder…", None)
+        self.folder.setCurrentIndex(1 if use_chosen and self.folder.count() == 3 else 0)
+        self.folder.setProperty("last", self.folder.currentIndex())
+
+    def pick_folder(self, index):
+        if index == self.folder.count() - 1:
+            folder = QFileDialog.getExistingDirectory(self, "Export folder", self.chosen_folder)
+            if folder:
+                self.chosen_folder = folder
+                self.fill_folders(True)
+            else:
+                self.folder.setCurrentIndex(self.folder.property("last"))
+        self.folder.setProperty("last", self.folder.currentIndex())
+        self.refresh()
+
+    def options(self):
+        return Options(self.pattern.text(), not self.folder.currentData(), self.compression.currentData(),
+                       self.overlay.isChecked())
+
+    def entries(self):
+        return self.scopes[self.scope.currentIndex()]
+
+    def show_scope(self, *_):
+        entries = self.entries()
+        with QSignalBlocker(self.rows):
+            self.rows.clear()
+            for entry in entries:
+                row = QTreeWidgetItem([self.workspace.label(entry), "", ""])
+                row.setToolTip(0, str(entry.info.path))
+                row.setFlags(row.flags() | Qt.ItemIsEditable)
+                self.rows.addTopLevelItem(row)
+        single = len(entries) == 1
+        self.rows.setVisible(not single)
+        self.form.setRowVisible(self.name, single)
+        self.refresh()
+        self.resize(560, 0) if single else self.resize(820, 560)
+        self.fit()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.fit()
+
+    def fit(self, *_):
+        """Grow for the wrapped note, which Qt leaves out of a dialog's minimum height."""
+        self.layout().activate()
+        self.resize(self.width(), max(self.height(), self.layout().totalHeightForWidth(self.width())))
+
+    def refresh(self, *_):
+        options = self.options()
+        self.outputs = outputs(self.workspace, self.entries(), options, self.folder.currentData(), self.names)
+        with QSignalBlocker(self.rows):
+            for index, output in enumerate(self.outputs):
+                row = self.rows.topLevelItem(index)
+                text, color = self.describe(output, options.overlay)
+                flags = row.flags()
+                row.setFlags(flags & ~Qt.ItemIsUserCheckable if output.problem else flags | Qt.ItemIsUserCheckable)
+                skip = output.problem or output.entry in self.skipped
+                row.setCheckState(0, Qt.Unchecked if skip else Qt.Checked)
+                row.setText(1, output.target.name if output.target else "—")
+                row.setToolTip(1, str(output.target or ""))
+                row.setText(2, text)
+                row.setToolTip(2, text)
+                row.setForeground(2, QColor(color))
+        if len(self.outputs) == 1:
+            output = self.outputs[0]
+            if output.entry not in self.names:
+                self.name.setText(output.target.stem if output.target else "")
+            text, color = self.describe(output, options.overlay)
+            self.note.setText(f"{output.target}\n{text}" if output.target else text)
+            self.note.setStyleSheet(f"color: {color};")
+            self.fit()
+        else:
+            self.note.setText("Double-click a name to change it.")
+            self.note.setStyleSheet("")
+        self.count()
+
+    def describe(self, output, overlay):
+        if output.problem:
+            return output.problem, "#f1be75"
+        entry, bar = output.entry, output.entry.patch.geometry
+        unit, profile, candidate = entry.edits.unit, entry.edits.profile, entry.edits.candidate
+        source = profile.name if profile else candidate.source if candidate else "Manual entry"
+        text = f"{format_length(convert_length(bar.requested_um, 'µm', unit))} {unit} · {bar.width_px} px · {source}"
+        if bar.target_px < 1:
+            text += " · rounded from below one pixel"
+        existing = output.existing(overlay)
+        return ("Exists, will ask · " + text, "#f1be75") if existing else (text, "#a2aebb")
+
+    def edit_name(self, row, column):
+        if column == 1:
+            self.rows.editItem(row, 1)
+
+    def rename(self, text, entry=None):
+        entry = entry or self.entries()[0]
+        path = Path(text)
+        self.names[entry] = path.stem if path.suffix.lower() in (".tif", ".tiff") else text
+        self.refresh()
+
+    def row_edited(self, row, column):
+        entry = self.entries()[self.rows.indexOfTopLevelItem(row)]
+        if column == 0:
+            (self.skipped.discard if row.checkState(0) == Qt.Checked else self.skipped.add)(entry)
+            self.count()
+        elif column == 1:
+            if row.text(1).strip():
+                self.rename(row.text(1), entry)
+            else:
+                self.names.pop(entry, None)  # Return to the pattern
+                self.refresh()
+
+    def ready(self):
+        return [o for o in self.outputs if not o.problem and o.entry not in self.skipped]
+
+    def count(self):
+        number = len(self.ready())
+        self.go.setEnabled(number > 0)
+        single = len(self.outputs) == 1
+        self.go.setText("Export" if single or not number else f"Export {number} image{'' if number == 1 else 's'}")
+
+    def ask_existing(self, output, remaining):
+        """Return overwrite, skip or cancel, and whether it covers the remaining files."""
+        box = QMessageBox(self)
+        box.setWindowTitle("File exists")
+        box.setTextFormat(Qt.PlainText)
+        names = [p.name for p in output.existing(self.overlay.isChecked())]
+        box.setText(" and ".join(names) + (" already exist." if len(names) > 1 else " already exists."))
+        box.setInformativeText(f"Replace it in {output.target.parent}?")
+        replace_ = box.addButton("Overwrite", QMessageBox.DestructiveRole)
+        skip = box.addButton("Skip", QMessageBox.AcceptRole)
+        box.addButton(QMessageBox.Cancel)
+        box.setDefaultButton(skip)
+        if remaining > 1:
+            # Without a parent, Python frees the checkbox while the box still shows it.
+            box.setCheckBox(QCheckBox(f"Do this for all {remaining} existing files", box))
+        box.exec()
+        clicked = box.clickedButton()
+        every = remaining > 1 and box.checkBox().isChecked()
+        box.deleteLater()
+        reply = "overwrite" if clicked is replace_ else "skip" if clicked is skip else "cancel"
+        return reply, every and reply != "cancel"
+
+    def accept(self):
+        planned, overlay = self.ready(), self.overlay.isChecked()
+        waiting = sum(bool(o.existing(overlay)) for o in planned)
+        confirmed, reply, every = [], "", False
+        for output in planned:
+            if output.existing(overlay):
+                if not every:
+                    reply, every = self.ask_existing(output, waiting)
+                    if reply == "cancel":
+                        return
+                waiting -= 1
+                if reply == "skip":
+                    continue
+                output = replace(output, overwrite=True)
+            confirmed.append(output)
+        self.window_.export_options = self.options()
+        if self.folder.currentData():
+            self.window_.output_folder = self.folder.currentData()
+        super().accept()
+        self.write(confirmed, len(planned) - len(confirmed))
+
+    def write(self, planned, skipped):
+        window = self.window_
+        job = ExportJob(planned, self.options(), [e.info.path for e in self.workspace.entries])
+        window.job = job
+        job.start()
+        # Most exports finish at once and need no progress window.
+        if not job.wait(300):
+            progress = QProgressDialog("Exporting…", "Stop after this file", 0, len(planned), window)
+            progress.setWindowModality(Qt.WindowModal)
+            progress.setMinimumDuration(0)
+
+            def show_progress(index, name):
+                progress.setLabelText(f"{index+1} / {len(planned)}   {name}")
+                progress.setValue(index)
+
+            job.progress.connect(show_progress)
+            progress.canceled.connect(job.requestInterruption)
+            job.finished.connect(progress.accept)
+            if job.isRunning():
+                progress.exec()
+                job.requestInterruption()
+            job.wait()
+            progress.deleteLater()
+        window.job = None
+        saved, failed = [], []
+        for output in planned:
+            entry = output.entry
+            ok, detail = job.results.get(entry.info.path, (False, "Stopped before this image."))
+            entry.result = "Exported" if ok else "Failed" if entry.info.path in job.results else ""
+            if ok:
+                entry.saved = entry.edits
+                saved.append(output.target)
+            else:
+                failed.append(f"{self.workspace.label(entry)} — {detail}")
+            self.workspace.paint_row(entry)
+        job.deleteLater()
+        window.update_annotation()
+        text = saved[0].name if len(saved) == 1 else f"{len(saved)} images"
+        window.notify(f"Saved {text}" if saved else "Nothing exported",
+                      "\n".join(map(str, saved)) + (f"\n{skipped} skipped" if skipped else ""))
+        if failed:
+            report_dialog(window, "Some images were not exported",
+                          f"Exported {len(saved)} of {len(planned)}.", failed)

@@ -1,4 +1,4 @@
-"""Read single-plane TIFFs and publish verified copies without replacing files."""
+"""Read single-plane TIFFs and publish verified copies. Never replace an original."""
 
 import os
 from contextlib import contextmanager
@@ -14,6 +14,9 @@ import tifffile as tif
 
 from .models import Image, ImageInfo
 from .metadata import acquisition
+
+# Every choice is lossless. The names appear in saved settings.
+COMPRESSION = {"none": None, "lzw": "lzw", "zip": "zlib"}
 
 
 class ImageError(ValueError):
@@ -77,10 +80,6 @@ def _layout_error(tiff: tif.TiffFile, page: tif.TiffPage) -> str | None:
     layout = (page.photometric.name, page.axes, page.samplesperpixel)
     if layout not in (("MINISBLACK", "YX", 1), ("RGB", "YXS", 3)):
         return "Expected MINISBLACK grayscale or interleaved RGB without alpha."
-    if page.compression.name == "LZW" and (
-        page.is_tiled or page.fillorder != 1 or page.bitspersample != 8 or page.samplesperpixel != 3
-    ):
-        return "Only stripped, interleaved 8-bit RGB LZW images are supported."
     if tiff.is_imagej:
         return "ImageJ metadata requires separate validation. Use a flat TIFF."
     if tiff.is_ome:
@@ -126,65 +125,6 @@ def _inspect(tiff: tif.TiffFile, path: Path) -> ImageInfo:
     )
 
 
-def _decode_strip(data: bytes, expected: int) -> bytearray:
-    """TIFF LZW uses high bits first and increases code width one entry early."""
-    # Codes 0–255 are literal bytes. 256 resets the table and 257 ends a strip.
-    literal = [bytes([i]) for i in range(256)] + [b"", b""]
-    table = literal.copy()
-    width = 9
-    bits = pending = 0
-    result = bytearray()
-    prev = b""
-    # Each input byte can complete at most one 9–12 bit code.
-    for byte in data:
-        pending = pending << 8 | byte
-        bits += 8
-        if bits < width:
-            continue
-        bits -= width
-        code = pending >> bits
-        pending &= (1 << bits) - 1
-        if code == 256:
-            table = literal.copy()
-            prev = b""
-            width = 9
-            continue
-        if code == 257:
-            if len(result) != expected:
-                raise ValueError(f"Incorrect LZW strip length ({len(result)} != {expected}).")
-            return result
-        if code < len(table):
-            word = table[code]
-        elif code == len(table) and prev:
-            # The encoder has just added the next word before we have seen it.
-            word = prev + prev[:1]
-        else:
-            raise ValueError(f"Invalid LZW code {code} at {len(table)}")
-        result.extend(word)
-        if len(result) > expected:
-            raise ValueError("Oversized LZW strip.")
-        if prev and len(table) < 4096:
-            table.append(prev + word[:1])
-            if width < 12 and len(table) == (1 << width) - 1:
-                width += 1
-        prev = word
-    raise ValueError("Missing LZW end marker.")
-
-
-def _lzw_rgb(tiff: tif.TiffFile, page: tif.TiffPage) -> np.ndarray:
-    """Decode validated RGB strips when tifffile has no native LZW codec."""
-    if page.rowsperstrip <= 0 or len(page.dataoffsets) != 1 + (page.imagelength - 1) // page.rowsperstrip:
-        raise ImageError("LZW strip count does not match image height.")
-    pixels = np.empty(page.shape, dtype=np.uint8)
-    for index, (offset, count) in enumerate(zip(page.dataoffsets, page.databytecounts, strict=True)):
-        start = index * page.rowsperstrip
-        rows = pixels[start:start + page.rowsperstrip]
-        tiff.filehandle.seek(offset)
-        raw = _decode_strip(tiff.filehandle.read(count), rows.nbytes)
-        rows[:] = np.frombuffer(raw, dtype=np.uint8).reshape(rows.shape)
-    return pixels
-
-
 def _read(path: Path, *, decode: bool) -> ImageInfo | Image:
     """Inspect and optionally decode from the same open file."""
     try:
@@ -200,15 +140,13 @@ def _read(path: Path, *, decode: bool) -> ImageInfo | Image:
             for offset, count in zip(page.dataoffsets, page.databytecounts, strict=True):
                 if offset <= 0 or count <= 0 or offset + count > size:
                     raise ImageError(f"{path.name} has missing or truncated image data.")
-            if page.compression.name == "LZW" and page.compression not in tif.TIFF.DECOMPRESSORS:
-                pixels = _lzw_rgb(tiff, page)
-            else:
-                pixels = page.asarray()
+            pixels = page.asarray()
             pixels.flags.writeable = False
             return Image(info, pixels, page.tags.valueof(34675))
     except (ImageError, FileNotFoundError, PermissionError):
         raise
-    except (ValueError, TypeError, IndexError, OSError, ZlibError, StructError, EOFError) as exc:
+    # Compression codecs report damaged data as RuntimeError.
+    except (ValueError, TypeError, IndexError, OSError, ZlibError, StructError, EOFError, RuntimeError) as exc:
         raise ImageError(f"Cannot read TIFF {path.name}: {exc}") from exc
 
 
@@ -222,14 +160,27 @@ def load_image(path: str | Path) -> Image:
     return _read(Path(path).resolve(), decode=True)
 
 
+def is_original(target: Path, originals) -> bool:
+    """Recognise an original through links, or by name if it has been moved away."""
+    for path in originals:
+        try:
+            if os.path.samefile(target, path):
+                return True
+        except OSError:
+            pass
+        if str(target).casefold() == str(path).casefold():
+            return True
+    return False
+
+
 @contextmanager
-def verified_output(info: ImageInfo, target: Path):
+def verified_output(info: ImageInfo, target: Path, *, overwrite: bool = False, protected=()):
     """Publish only after the caller writes and verifies the temporary file."""
     folder = target.parent.resolve(strict=True)
     target = folder / target.name
-    if folder.is_relative_to(info.path.parent):
-        raise ImageError("Choose a directory outside the source folder.")
-    if target.exists() or target.is_symlink():
+    if is_original(target, (info.path, *protected)):
+        raise ImageError(f"{target.name} is an original image. Choose another name.")
+    if not overwrite and (target.exists() or target.is_symlink()):
         raise FileExistsError(target)
 
     # Close before reopening on Windows. Only the temporary file we created
@@ -237,26 +188,43 @@ def verified_output(info: ImageInfo, target: Path):
     with NamedTemporaryFile(dir=folder, suffix=target.suffix, delete_on_close=False) as temp:
         temp.close()
         yield temp.name
-        # A hard link publishes the complete file atomically and refuses an
-        # existing name even if another process created it during verification.
-        os.link(temp.name, target)
+        if overwrite:
+            os.replace(temp.name, target)
+            return
+        try:
+            # A hard link publishes the complete file atomically and refuses an
+            # existing name even if another process created it during verification.
+            os.link(temp.name, target)
+        except FileExistsError:
+            raise
+        except OSError:
+            # Some USB and network drives have no hard links. Reserve the name first.
+            target.open("xb").close()
+            try:
+                os.replace(temp.name, target)
+            except OSError:
+                target.unlink()
+                raise
 
 
-def save_tiff(image: Image, output_path: str | Path) -> Path:
-    """Write an uncompressed copy in a separate, existing output directory."""
+def save_tiff(image: Image, output_path: str | Path, *, compression: str = "none",
+              overwrite: bool = False, protected=()) -> Path:
+    """Write a lossless copy to an existing directory. Originals are always refused."""
     info = image.info
     target = Path(output_path).absolute()
     if target.suffix.lower() not in (".tif", ".tiff"):
         raise ImageError("Choose a .tif or .tiff destination.")
+    if compression not in COMPRESSION:
+        raise ImageError("Unknown compression.")
     shape = (info.height, info.width) + ((3,) if info.channels == 3 else ())
     if not info.supported or image.pixels.shape != shape or image.pixels.dtype != info.dtype:
         raise ImageError("Image layout or sample depth differs from the supported source.")
 
-    with verified_output(info, target) as temporary:
+    with verified_output(info, target, overwrite=overwrite, protected=protected) as temporary:
         tif.imwrite(
             temporary, image.pixels, photometric=info.photometric,
             resolution=info.resolution, resolutionunit=info.resolution_unit,
-            iccprofile=image.icc_profile, metadata=None,
+            iccprofile=image.icc_profile, metadata=None, compression=COMPRESSION[compression],
         )
         check = load_image(temporary)
         if (check.pixels.dtype != image.pixels.dtype

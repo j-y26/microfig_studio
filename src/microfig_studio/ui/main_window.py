@@ -3,7 +3,7 @@
 from dataclasses import replace
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QSize, QThread, QStandardPaths
+from PySide6.QtCore import Qt, QSize, QStandardPaths
 from PySide6.QtGui import QIcon, QImage, QShortcut
 from PySide6.QtWidgets import (
     QButtonGroup, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel,
@@ -15,8 +15,9 @@ from ..calibration import convert_length
 from ..image_io import load_image
 from ..matching import Matches, find, rescanned
 from ..profiles import load, save
-from ..rendering import export, format_length
+from ..rendering import format_length
 from .editor import CalibrationEditor, ScaleBarEditor
+from .export import ExportDialog
 from .library import LibraryDialog, RecordDialog
 from .profile_card import ProfileCard
 from .theme import STYLE, icon
@@ -57,31 +58,12 @@ def strip(name, size, vertical=False):
     return frame, layout
 
 
-class ExportJob(QThread):
-    """Capture immutable input and annotation before the next edit."""
-
-    def __init__(self, image, annotation, folder, mode):
-        super().__init__()
-        self.args = image, annotation, folder, mode
-        self.paths = ()
-        self.error = ""
-
-    def run(self):
-        try:
-            self.paths = export(*self.args)
-        except Exception as exc:
-            # Include the engine's partial-success note if the PNG was saved.
-            detail = str(exc) or type(exc).__name__
-            self.error = "\n".join([detail, *getattr(exc, "__notes__", [])])
-
-
 class MainWindow(QMainWindow):
     def __init__(self, settings_path=None):
         super().__init__()
         self.image = None
         self.used = False  # An image was opened, so its look may be remembered
         self.job = None
-        self.exporting = None  # The image being written and its settings at that moment
         self.matches = Matches()
         config = QStandardPaths.writableLocation(QStandardPaths.AppConfigLocation)
         self.settings_path = settings_path or Path(config) / "settings.json"
@@ -89,6 +71,7 @@ class MainWindow(QMainWindow):
         # Leave unknown versions and broken files intact, including on exit.
         self.settings_error = f"{error}\nSettings and library are read-only." if error else ""
         self.output_folder = self.settings.output_folder
+        self.export_options = self.settings.export
         self.preview_note = ""
         self.limits = (0, 65535)  # Last applied 16-bit display range
         self.depth = 16  # Detected or chosen bits of the current 16-bit image
@@ -117,15 +100,10 @@ class MainWindow(QMainWindow):
         self.filename.setMinimumWidth(0)
         top.addWidget(self.filename, 1)
         top.addSpacing(105)
-        self.export_button = button("Export", "Set a valid scale bar before exporting")
+        self.export_button = button("Export", "Set a valid scale bar before exporting", self.export)
         self.export_button.setObjectName("export")
-        self.export_button.setFixedWidth(116)
+        self.export_button.setFixedWidth(100)
         self.export_button.setEnabled(False)
-        menu = QMenu(self.export_button)
-        for title, mode in [("Annotated TIFF", "tiff"), ("Transparent PNG", "overlay"),
-                            ("TIFF + PNG", "both")]:
-            menu.addAction(title).triggered.connect(lambda checked=False, m=mode: self.export_image(m))
-        self.export_button.setMenu(menu)
         top.addWidget(self.export_button)
         self.restore = button("", "Show image info (I)", self.toggle_info, "panel")
         self.restore.hide()
@@ -136,6 +114,15 @@ class MainWindow(QMainWindow):
         body.setSpacing(0)
         root.addLayout(body, 1)
         self.tools, tools = strip("tools", 52, vertical=True)
+        self.workspace = Workspace(self)
+        self.list_tool = button("", "Show or hide open images", symbol="queue")
+        self.list_tool.setCheckable(True)
+        self.list_tool.setChecked(True)
+        self.list_tool.toggled.connect(self.workspace.setVisible)
+        tools.addWidget(self.list_tool)
+        rule = QFrame(objectName="rule")
+        rule.setFixedHeight(1)
+        tools.addWidget(rule)
         self.pan = button("", "Pan (H) · Drag to move", symbol="pan")
         self.magnifier = button("", "Zoom (Z) · Alt-click to zoom out", symbol="zoom")
         self.tool_group = QButtonGroup(self)
@@ -151,12 +138,6 @@ class MainWindow(QMainWindow):
         tools.addWidget(self.bar_tool)
         tools.addStretch()
         body.addWidget(self.tools)
-        self.workspace = Workspace(self)
-        self.list_tool = button("", "Show or hide open images", symbol="queue")
-        self.list_tool.setCheckable(True)
-        self.list_tool.setChecked(True)
-        self.list_tool.toggled.connect(self.workspace.setVisible)
-        tools.addWidget(self.list_tool)
         body.addWidget(self.workspace)
         body.addWidget(self.viewer, 1)
         self.inspector = self.make_inspector()
@@ -352,9 +333,9 @@ class MainWindow(QMainWindow):
         self.viewer.update()
         self.workspace.capture()
         self.show_title()
-        self.export_button.setEnabled(patch is not None and self.job is None)
-        self.workspace.save_button.setEnabled(self.job is None)
-        self.export_button.setToolTip("Export the visible scale bar" if patch else
+        ready = any(e.patch for e in self.workspace.entries)
+        self.export_button.setEnabled(ready and self.job is None)
+        self.export_button.setToolTip("Export this image or several" if ready else
                                       "Set a valid scale bar before exporting")
         status = "Pixel size not set"
         if self.matches.exact or self.matches.possible:
@@ -373,45 +354,16 @@ class MainWindow(QMainWindow):
                 status = f"{name}  ·  {status}"
         self.status.setText(self.preview_note + status if not self.settings_error else "Settings unavailable")
         self.status.setStyleSheet("color: #73e3cc;" if patch else "")
+        self.status.setToolTip(self.settings_error)
 
-    def export_image(self, mode):
-        if self.job is not None or self.editor.annotation is None:
-            return
-        folder = QFileDialog.getExistingDirectory(self, "Choose a separate output folder",
-                                                   self.output_folder)
-        if not folder:
-            return
-        entry = self.workspace.current
-        try:
-            entry.check()
-        except (ValueError, OSError) as error:
-            QMessageBox.warning(self, "Cannot export", str(error))
-            return
-        self.exporting = entry, entry.edits
-        self.workspace.save_button.setEnabled(False)
-        self.job = ExportJob(self.image, self.editor.annotation, folder, mode)
-        self.export_button.setEnabled(False)
-        self.export_button.setText("Saving…")
-        self.job.finished.connect(self.export_finished)
-        self.job.start()
+    def notify(self, text, details=""):
+        """Report a finished action in the footer until the next change."""
+        self.status.setText(self.status.fontMetrics().elidedText(text, Qt.ElideMiddle, 340))
+        self.status.setToolTip(details)
 
-    def export_finished(self):
-        job, self.job = self.job, None
-        job.deleteLater()
-        self.export_button.setText("Export")
-        entry, edits = self.exporting
-        self.exporting = None
-        if not job.error:
-            # Changes made while the file was being written are still unexported.
-            entry.saved = edits
-            entry.result = "" if entry.changed else "Exported"
-            self.workspace.paint_row(entry)
-        self.update_annotation()
-        if job.error:
-            QMessageBox.warning(self, "Export incomplete", job.error)
-        else:
-            self.output_folder = str(job.paths[0].parent)
-            QMessageBox.information(self, "Export verified", "\n".join(map(str, job.paths)))
+    def export(self):
+        if self.workspace.current and self.job is None:
+            ExportDialog(self.workspace).exec()
 
     def closeEvent(self, event):
         # A verified output must finish publishing before Qt frees its worker.
@@ -420,7 +372,7 @@ class MainWindow(QMainWindow):
             return
         if self.used and not self.settings_error:
             # Per-image measurements and bar lengths must never auto-apply.
-            settings = replace(self.settings, output_folder=self.output_folder)
+            settings = replace(self.settings, output_folder=self.output_folder, export=self.export_options)
             style = self.editor.style_settings()
             if style.color[3] and style.thickness and (not style.label or style.font_size):
                 settings = replace(settings, appearance=style)
@@ -592,6 +544,11 @@ class MainWindow(QMainWindow):
                 self.use_profile(profile, candidate)
             if panel.pending:
                 panel.confirm_override()  # This spacing was already accepted for this image
+        self.library_changed()
+
+    def library_changed(self):
+        """Let every open image use the current profiles."""
+        self.workspace.match_open()
         self.find_matches()
 
     def fit_intensity(self):

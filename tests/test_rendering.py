@@ -40,7 +40,7 @@ def test_matched_exports(qt, paths, rgb, dtype):
     style = Style(sizing="px", label=True, font_size=24, gap=5, margin_x=10,
                   margin_y=12, thickness=4, color=color)
     patch = render(calibration(image), 20, style=style)
-    png, tiff = export(image, patch, output.parent)
+    tiff, png = export(image, patch, output, overlay=True)
     rgba = decode(png)
     assert rgba.shape == (256, 512, 4)
     # Known bar extent independent of the implementation's patch geometry.
@@ -77,7 +77,7 @@ def test_exact_corners(paths, gradient, corner):
     x = 2 if corner.endswith("left") else 19
     y = 3 if corner.startswith("top") else 12
     mask[y:y+2, x:x+10] = True
-    png, = export(image, patch, output.parent, "overlay")
+    png = save_overlay(patch, output.with_suffix(".png"))
     assert np.array_equal(decode(png)[..., 3] > 0, mask)
     result = composite(image, patch).pixels
     assert np.all(result[mask] == np.iinfo(gradient.dtype).max)
@@ -118,17 +118,21 @@ def test_safe_output_and_image_identity(paths, gradient):
     tif.imwrite(source, gradient)
     image = load_image(source)
     patch = render(calibration(image), 2)
-    png, tiff = export(image, patch, output.parent)
-    assert png.name == "μ-test_overlay.png" and tiff.name == "μ-test_sb.tif"
-    second, = export(image, patch, output.parent, "tiff")
-    assert second.name == "μ-test_2_sb.tif"
+    target = output.with_name("a_0.5um.tif")
+    tiff, png = export(image, patch, target, overlay=True)
+    assert tiff == target and png.name == "a_0.5um_overlay.png"
+    # An existing overlay stops the export before anything is written.
+    tiff.unlink()
+    with pytest.raises(FileExistsError):
+        export(image, patch, target, overlay=True)
+    assert not tiff.exists()
+    assert export(image, patch, target) == (tiff,)
+    assert export(image, patch, target, overlay=True, overwrite=True, compression="zip") == (tiff, png)
     with pytest.raises(FileExistsError):
         save_overlay(patch, png)
-    with pytest.raises(ImageError, match="source folder"):
-        save_overlay(patch, source.with_suffix(".png"))
     other = replace(image, info=replace(image.info, path=output))
     with pytest.raises(ImageError, match="different image"):
-        export(other, patch, output.parent, "overlay")
+        export(other, patch, output)
 
 
 @pytest.mark.parametrize("options", [

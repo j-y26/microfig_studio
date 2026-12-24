@@ -1,8 +1,8 @@
 # MicroFig Studio
 
 An offline desktop viewer for microscopy TIFFs. Open any number of images, enter
-verified spatial calibration, preview a horizontal scale bar and export a
-native-depth TIFF, a transparent PNG overlay or both.
+verified spatial calibration, preview a horizontal scale bar and export
+native-depth TIFFs, with the bar alone as a transparent PNG if you want it.
 
 ## Set up and test
 
@@ -92,8 +92,7 @@ temporarily pause the interface.
    same. **Reset** restores the default look but keeps size units and panel width.
 5. Toggle **Show scale bar** to compare with the original. A hidden or invalid
    bar disables export.
-6. Choose **Export** and a separate existing output directory. The worker
-   captures the current image and bar, then verifies each file independently.
+6. Choose **Export** and check the name. See [Export](#export) below.
    A white bar at 65535 can change auto-scaling in external 16-bit viewers.
 
 Switching tabs keeps the preview and settings intact. Appearance never
@@ -102,8 +101,8 @@ before any matching profile is applied.
 
 ## Work with several images
 
-The list on the left holds every open image. Use the bottom tool on the strip to hide or
-show it.
+The list on the left holds every open image. Use the top button on the left
+toolbar to hide or show it.
 
 - **Click** an image to work on it. Each image keeps its own pixel size, bar and look, so
   you can switch at any time. Opening a file that is already open selects it. If the file
@@ -116,17 +115,36 @@ show it.
 To treat several images together, select them with Ctrl/Cmd or Shift. With one image selected
 the two buttons below the list cover all open images. Their text says which applies.
 
-1. **Apply to…** copies appearance and length, calibration, or both from the current image.
-   A blank length keeps automatic sizing per image. Confirm shared calibration
-   only for identical acquisition settings and image history. Different
-   dimensions or contradictory acquisition evidence prevent copying. Resolve
-   OME conflicts individually. Reset restores the starting appearance and
+1. **Apply to…** copies pixel size, bar length or appearance from the current image. It lists
+   the exact change for every image before anything happens. Untick any you want to leave alone.
+   - Pixel size is off until you tick it. Copy it only between images taken with the same setup and zoom.
+   - Amber images would lose a different pixel size, or their file suggests another one. They
+     start unticked.
+   - A different image size or contradictory metadata keeps the image's own pixel size.
+     Length and appearance can still be copied.
+   - A blank length keeps automatic sizing per image. A bar wider than an image is not applied.
+   - If the new size conflicts with an image's OME pixel size, confirm it on that image.
+
+   **Reset to opening settings** in the right-click menu restores the starting appearance and
    checks the current library again for a unique match.
-2. **Export…** below the list shows the plan, including blocked images. Check the calibration
-   source and rendered width before exporting the ready ones to a folder outside their source
-   directories. **Export** at the top saves only the current image.
-3. Files are written and verified one at a time. Stop after the current file to
-   keep completed outputs. Equal filenames receive numbered suffixes.
+2. **Export** offers this image, the selected images or all open images.
+
+## Export
+
+One window covers one or many images. Nothing is written until you confirm it.
+
+- **Name** starts as `<original>_scaled_<bar length>`, such as `20X_Merged_scaled_50um.tif`.
+  Type another, or double-click a name in the list. **Name pattern** changes the default and
+  also accepts `{objective}` and `{pixel}`. Equal names in one folder are numbered.
+- **Folder** is the original's own folder unless you choose another. If a file already exists,
+  choose **Overwrite** or **Skip**, once or for all. An open original can never be overwritten.
+- **TIFF** is uncompressed, LZW or ZIP. All three keep every pixel value. ZIP is usually the
+  smallest, and LZW can make 16-bit images larger.
+- **Also save the scale bar alone** adds a transparent PNG named `…_overlay.png`.
+- Images that are not ready are listed with the reason. Untick any you want to leave out.
+
+Files are written and verified one at a time. If one fails, the others continue and the reason
+is shown. Stopping keeps the finished files. Your folder, format and pattern are remembered.
 
 ## Calibration evidence
 
@@ -167,6 +185,7 @@ configuration that changes the sampling. On a scanning microscope one objective
 can produce 512, 1024 or 2048 pixel images, square or not, at any zoom. The
 suggested name therefore includes the image size, and the zoom if you enter it.
 
+Open images that match the new profile exactly and have no pixel size yet receive it at once.
 A warning appears when the pixel size disagrees with the file. Check it, because
 the profile will apply itself to later images.
 
@@ -215,7 +234,7 @@ application configuration directory. **Library → Open folder** shows it
 | File | Contents |
 | --- | --- |
 | `library.json` | Profiles and presets, in the same format as an export |
-| `settings.json` | Last appearance and output folder, saved on closing |
+| `settings.json` | Last appearance, output folder and export options, saved on closing |
 | `*.bak` | The previous version of each |
 
 If either file cannot be read, both are left untouched and nothing is saved until
@@ -224,7 +243,7 @@ it is repaired. Close the app and keep the damaged file before restoring a backu
 ## Inspect and copy one image
 
 After installation, run this example with the virtual environment's Python.
-Choose an existing output folder outside all source data directories.
+The output folder must exist.
 
 ```python
 from microfig_studio.image_io import inspect_image, load_image, save_tiff
@@ -291,13 +310,12 @@ from microfig_studio.rendering import LABELED_WHITE, export, render
 # Keep one application alive for font processing in a headless script.
 app = QGuiApplication.instance() or QGuiApplication(["script", "-platform", "offscreen"])
 annotation = render(Calibration((manual,)), 50, "µm", LABELED_WHITE)
-png, tiff = export(image, annotation, "exports", mode="both")
+tiff, png = export(image, annotation, "exports/sample_scaled_50um.tif", overlay=True)
 ```
 
-- Choose `both`, `overlay` or `tiff`. Each returns a tuple of saved paths.
-  Names use `_overlay.png` and `_sb.tif`, with a shared number for collisions.
-  Each file is verified independently. If TIFF export fails, a successfully
-  saved overlay remains available.
+- `export` returns the saved paths. Without `overlay=True` it writes only the TIFF.
+  Set `compression` to `"none"`, `"lzw"` or `"zip"`. An existing file raises
+  `FileExistsError` unless you pass `overwrite=True`. Each file is verified independently.
 - The default is a white, unlabeled, bottom-right bar. Other presets include
   `PUBLICATION_BLACK` and `LABELED_WHITE`. Labels show the requested length.
   The bar keeps its corner margin. A label is centred over the bar, moving
@@ -322,9 +340,9 @@ png, tiff = export(image, annotation, "exports", mode="both")
 | --- | --- |
 | Single-plane MINISBLACK grayscale, unsigned 8 or 16 bit | Synthetic round trips passed |
 | Single-plane interleaved RGB, unsigned 8 or 16 bit | Synthetic round trips passed |
-| Uncompressed and Deflate without prediction | Synthetic round trips passed |
+| Uncompressed, LZW and Deflate without prediction | Synthetic round trips passed |
 | One self-contained OME RGB plane matching the TIFF directory | Synthetic tests and four real exports at 2304 × 2304 passed (one 8-bit, three 16-bit) |
-| LZW, interleaved 8-bit RGB strips, standard fill order, no predictor | Synthetic tests and four real exports at 1024 × 1024 passed |
+| Leica Stellaris 8 RGB TIFF, 8-bit, LZW, 1024 × 1024 | Real exports opened and round-tripped |
 | Multipage, pyramids, separate channels, alpha, MINISWHITE, palette, signed or floating point, rotated or mirrored, other OME layouts and ImageJ | Unsupported |
 | Other compression schemes or predictors | Unsupported |
 | Phase-contrast RGB TIFF, 1600 × 1200, Deflate, no resolution tags | Three real exports opened and round-tripped. Specimen spacing unknown. |
@@ -332,11 +350,9 @@ png, tiff = export(image, annotation, "exports", mode="both")
 
 For supported Nikon files, MicroFig checks the OME dimensions and channel
 mapping, then decodes the single RGB TIFF page directly. Stacks and linked
-files are blocked. LZW uses tifffile when its codec is available, otherwise
-the built-in strip decoder handles the supported layout. The latter may
-take longer on large images.
+files are blocked. LZW and Deflate are decoded by imagecodecs.
 
-The writer creates an uncompressed TIFF and decodes it again to verify
+The writer creates a lossless TIFF and decodes it again to verify
 sample values, dimensions, depth, photometric interpretation, resolution
 and embedded ICC bytes. Allow memory for both decoded arrays. The test
 for ICC checks byte retention only. Color rendering is unverified.
@@ -346,7 +362,6 @@ resolution fractions are compared exactly. A unique exact profile match can appl
 the pixel size in the inspector or by applying it from another open image. Descriptions, acquisition metadata and private
 tags are omitted. Keep original files for calibration and analysis.
 
-The writer blocks the source folder and its descendants. It cannot
-identify unrelated research folders. It publishes a verified temporary
-file using a hard link, so the output filesystem must support hard links.
-An existing name raises `FileExistsError`. Choose a new filename.
+The writer never replaces the original of the image being saved, whatever
+the target path looks like. Each file is written under a temporary name and
+verified first, so a failed export leaves an existing file as it was.

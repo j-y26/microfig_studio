@@ -1,0 +1,307 @@
+"""One dialog exports one or many images. Everything is written to temporary folders."""
+
+import json
+
+import numpy as np
+import pytest
+import tifffile as tif
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QPushButton
+
+from microfig_studio.naming import DEFAULT, Options
+from microfig_studio.profiles import Settings, decode, encode
+from microfig_studio.ui.export import ExportDialog, ExportJob
+from microfig_studio.ui.main_window import MainWindow
+
+
+@pytest.fixture
+def ready(window, tmp_path):
+    """Three calibrated images with distinct names in two folders, all with a 5 µm bar."""
+    files = []
+    for folder, name in (("one", "a"), ("one", "b"), ("two", "c")):
+        path = tmp_path / folder / f"{name}.tif"
+        path.parent.mkdir(exist_ok=True)
+        tif.imwrite(path, np.full((128, 256), len(files), "u2" if files else "u1"), metadata=None)
+        files.append(path)
+    w = window.workspace
+    assert w.open(files)
+    for entry in w.entries:
+        w.select(entry)
+        window.calibration.x.setText("0.25")
+        window.editor.length.setText("5")
+    w.select(w.entries[0])
+    return w
+
+
+def folder_files(path):
+    return sorted(p.name for p in path.iterdir())
+
+
+def choose(dialog, folder, monkeypatch):
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *_: str(folder))
+    dialog.folder.activated.emit(dialog.folder.count() - 1)
+
+
+def reply(monkeypatch, *answers):
+    asked, answers = [], list(answers)
+
+    def ask(self, output, remaining):
+        asked.append((output.target.name, remaining))
+        return answers.pop(0)
+
+    monkeypatch.setattr(ExportDialog, "ask_existing", ask)
+    return asked
+
+
+def all_images(w):
+    dialog = ExportDialog(w)
+    dialog.scope.setCurrentIndex(dialog.scope.count() - 1)
+    return dialog
+
+
+def test_one_image_beside_the_original(window, ready, tmp_path):
+    original = (tmp_path / "one" / "a.tif").read_bytes()
+    dialog = ExportDialog(ready)
+    assert dialog.name.text() == "a_scaled_5um" and dialog.rows.isHidden()
+    assert dialog.go.text() == "Export" and dialog.go.isEnabled()
+    dialog.accept()
+    assert folder_files(tmp_path / "one") == ["a.tif", "a_scaled_5um.tif", "b.tif"]
+    samples = tif.imread(tmp_path / "one" / "a_scaled_5um.tif")
+    assert np.count_nonzero((samples == 255).any(axis=0)) == 20
+    assert (tmp_path / "one" / "a.tif").read_bytes() == original
+    assert ready.entries[0].result == "Exported" and not ready.entries[0].changed
+    assert ready.entries[1].changed
+    assert "Saved" in window.status.text()
+
+
+def test_fields_are_never_squeezed(window, ready, tmp_path):
+    """The wrapped path under the fields needs room of its own."""
+    window.show()
+    window.output_folder = str(tmp_path / "a long folder name" / "that wraps over two lines" / "or more in the note")
+    (tmp_path / "a long folder name" / "that wraps over two lines" / "or more in the note").mkdir(parents=True)
+    dialog = ExportDialog(ready)
+    dialog.show()
+
+    def heights():
+        QApplication.processEvents()
+        fields = (dialog.name, dialog.pattern, dialog.folder, dialog.compression, dialog.note)
+        for field in (f for f in fields if f.isVisible()):
+            need = field.heightForWidth(field.width()) if field is dialog.note else field.sizeHint().height()
+            assert field.height() >= need
+
+    heights()
+    dialog.more.click()
+    heights()
+    dialog.folder.setCurrentIndex(1)
+    dialog.pick_folder(1)
+    heights()
+    dialog.name.setText("n" * 120)
+    dialog.rename("n" * 120)
+    heights()
+    dialog.reject()
+
+
+def test_typed_name_compression_and_overlay(window, ready, tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    out.mkdir()
+    dialog = ExportDialog(ready)
+    choose(dialog, out, monkeypatch)
+    dialog.name.setText("Figure 1: A.tif")
+    dialog.name.textEdited.emit(dialog.name.text())
+    dialog.compression.setCurrentIndex(dialog.compression.findData("lzw"))
+    dialog.overlay.setChecked(True)
+    dialog.accept()
+    assert folder_files(out) == ["Figure 1- A.tif", "Figure 1- A_overlay.png"]
+    with tif.TiffFile(out / "Figure 1- A.tif") as f:
+        assert f.pages[0].compression.name == "LZW"
+    # Choices are kept, but a name typed for one image never becomes the pattern.
+    dialog = ExportDialog(ready)
+    assert dialog.name.text() == "a_scaled_5um" and dialog.overlay.isChecked()
+    assert dialog.compression.currentData() == "lzw" and dialog.outputs[0].target.parent == out
+
+
+def test_invalid_names_block_export(ready):
+    dialog = ExportDialog(ready)
+    dialog.name.setText("")
+    dialog.name.textEdited.emit("")
+    assert not dialog.go.isEnabled() and "Enter a file name" in dialog.note.text()
+    dialog.name.setText("A")
+    dialog.name.textEdited.emit("A")
+    assert not dialog.go.isEnabled() and "original" in dialog.note.text()
+    dialog = all_images(ready)
+    dialog.pattern.setText("{name}_{date}")
+    assert not dialog.go.isEnabled() and "Unknown {date}" in dialog.rows.topLevelItem(0).text(2)
+    dialog.pattern.setText("{name}")
+    assert not dialog.go.isEnabled()
+
+
+def test_scope_and_row_choices(window, ready, tmp_path):
+    ready.rows.topLevelItem(1).setSelected(True)
+    dialog = ExportDialog(ready)
+    assert dialog.scope.currentText() == "2 selected" and len(dialog.outputs) == 2
+    assert all_images(ready).go.text() == "Export 3 images"
+    dialog = all_images(ready)
+    dialog.rows.topLevelItem(0).setCheckState(0, Qt.Unchecked)
+    dialog.rows.topLevelItem(1).setText(1, "special.tif")
+    dialog.pattern.setText("{name}_x_{bar}")
+    # A typed name and an unticked row survive a new pattern.
+    assert [dialog.rows.topLevelItem(i).text(1) for i in range(3)] == ["a_x_5um.tif", "special.tif", "c_x_5um.tif"]
+    assert dialog.rows.topLevelItem(0).checkState(0) == Qt.Unchecked
+    dialog.accept()
+    assert folder_files(tmp_path / "one") == ["a.tif", "b.tif", "special.tif"]
+    assert folder_files(tmp_path / "two") == ["c.tif", "c_x_5um.tif"]
+
+
+def test_same_names_in_one_folder_are_numbered_first(ready, tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    out.mkdir()
+    dialog = all_images(ready)
+    dialog.pattern.setText("fig_{bar}")
+    assert [o.target.name for o in dialog.outputs] == ["fig_5um.tif", "fig_5um_2.tif", "fig_5um.tif"]
+    choose(dialog, out, monkeypatch)
+    assert [o.target.name for o in dialog.outputs] == ["fig_5um.tif", "fig_5um_2.tif", "fig_5um_3.tif"]
+    dialog.accept()
+    assert len(folder_files(out)) == 3
+
+
+@pytest.mark.parametrize("answers,written,asked_count", [
+    ([("skip", True)], ["c"], 1), ([("overwrite", True)], ["a", "b", "c"], 1),
+    ([("overwrite", False), ("skip", False)], ["a", "c"], 2), ([("cancel", False)], [], 1)])
+def test_existing_files(ready, tmp_path, monkeypatch, answers, written, asked_count):
+    old = {name: tmp_path / "one" / f"{name}_scaled_5um.tif" for name in "ab"}
+    for path in old.values():
+        path.write_bytes(b"old")
+    asked = reply(monkeypatch, *answers)
+    dialog = all_images(ready)
+    assert "Exists" in dialog.rows.topLevelItem(0).text(2) and "Exists" not in dialog.rows.topLevelItem(2).text(2)
+    dialog.accept()
+    assert len(asked) == asked_count and asked[0] == ("a_scaled_5um.tif", 2)
+    for name, path in old.items():
+        assert (path.read_bytes() == b"old") == (name not in written)
+    assert (tmp_path / "two" / "c_scaled_5um.tif").exists() == ("c" in written)
+    assert [e.changed for e in ready.entries] == [n not in written for n in "abc"]
+
+
+def test_existing_overlay_also_asks(ready, tmp_path, monkeypatch):
+    png = tmp_path / "one" / "a_scaled_5um_overlay.png"
+    png.write_bytes(b"old")
+    asked = reply(monkeypatch, ("skip", False))
+    dialog = ExportDialog(ready)
+    dialog.overlay.setChecked(True)
+    dialog.accept()
+    assert len(asked) == 1 and png.read_bytes() == b"old"
+    assert not (tmp_path / "one" / "a_scaled_5um.tif").exists()
+
+
+def test_question_about_existing_files(ready, tmp_path):
+    (tmp_path / "one" / "a_scaled_5um.tif").write_bytes(b"old")
+    dialog = ExportDialog(ready)
+    seen = []
+
+    def click(name, tick):
+        def run():
+            box = QApplication.activeModalWidget()
+            seen.append((box.text(), box.checkBox() is not None, box.defaultButton().text().replace("&", "")))
+            if tick:
+                box.checkBox().setChecked(True)
+            next(b for b in box.findChildren(QPushButton) if b.text().replace("&", "") == name).click()
+        QTimer.singleShot(0, run)
+
+    click("Overwrite", False)
+    assert dialog.ask_existing(dialog.outputs[0], 1) == ("overwrite", False)
+    click("Skip", True)
+    assert dialog.ask_existing(dialog.outputs[0], 3) == ("skip", True)
+    click("Cancel", False)
+    assert dialog.ask_existing(dialog.outputs[0], 3) == ("cancel", False)
+    assert "a_scaled_5um.tif" in seen[0][0] and not seen[0][1] and seen[1][1]
+    assert seen[0][2] == "Skip"  # Enter must never destroy a file
+
+
+def test_images_that_are_not_ready_say_why(window, ready, tmp_path):
+    ready.select(ready.entries[1])
+    window.calibration.x.clear()
+    ready.entries[2].info.path.write_bytes(b"changed")
+    dialog = all_images(ready)
+    notes = [dialog.rows.topLevelItem(i).text(2) for i in range(3)]
+    assert "5 µm" in notes[0] and "Needs pixel size" in notes[1] and "changed on disk" in notes[2]
+    assert dialog.go.text() == "Export 1 image"
+    dialog.accept()
+    assert "a_scaled_5um.tif" in folder_files(tmp_path / "one")
+
+
+def test_failure_keeps_going_and_is_reported(ready, tmp_path, monkeypatch):
+    reports = []
+    monkeypatch.setattr("microfig_studio.ui.export.report_dialog", lambda *args: reports.append(args))
+    dialog = all_images(ready)
+    ready.entries[0].info.path.write_bytes(b"changed")
+    dialog.accept()
+    assert [e.result for e in ready.entries] == ["Failed", "Exported", "Exported"]
+    assert "changed on disk" in reports[0][3][0] and ready.entries[0].changed
+
+
+def test_stop_between_files(ready, tmp_path):
+    dialog = all_images(ready)
+    job = ExportJob(dialog.outputs, dialog.options(), [])
+    job.progress.connect(lambda *_: job.requestInterruption(), Qt.DirectConnection)
+    job.start()
+    assert job.wait(5000)
+    assert list(job.results) == [ready.entries[0].info.path] and job.results[ready.entries[0].info.path][0]
+
+
+def test_cancel_changes_nothing(window, ready, tmp_path):
+    dialog = ExportDialog(ready)
+    dialog.overlay.setChecked(True)
+    dialog.reject()
+    assert not window.export_options.overlay and all(e.changed for e in ready.entries)
+    assert folder_files(tmp_path / "one") == ["a.tif", "b.tif"]
+
+
+def test_options_are_remembered(window, ready, tmp_path, monkeypatch):
+    dialog = ExportDialog(ready)
+    dialog.pattern.setText("{name}_{pixel}")
+    dialog.compression.setCurrentIndex(dialog.compression.findData("zip"))
+    dialog.accept()
+    assert window.close()
+    again = MainWindow(window.settings_path)
+    assert again.export_options == Options("{name}_{pixel}", True, "zip", False)
+    again.close()
+
+
+def test_settings_without_or_with_bad_export_options():
+    data = json.loads(encode(Settings()))
+    del data["export"]
+    assert decode(json.dumps(data).encode()).export == Options() and Options().pattern == DEFAULT
+    assert b'"export"' not in encode(Settings(), portable=True)
+    for bad in ({"compression": "jpeg"}, {"pattern": 3}, {"overlay": "yes"}, {"other": 1}):
+        with pytest.raises(ValueError):
+            decode(json.dumps({**data, "export": bad}).encode())
+
+
+def test_export_button(window, ready, monkeypatch):
+    opened = []
+    monkeypatch.setattr(ExportDialog, "exec", lambda self: opened.append(len(self.outputs)))
+    window.export_button.click()
+    assert opened == [1] and window.export_button.menu() is None
+    # Another image being ready is enough, since the dialog can export it.
+    window.calibration.x.clear()
+    assert window.export_button.isEnabled()
+    assert window.close_all() and not window.export_button.isEnabled()
+
+
+def test_closing_through_export(window, ready, tmp_path, monkeypatch):
+    from microfig_studio.ui.workspace import Workspace
+    monkeypatch.setattr(Workspace, "ask_unexported", lambda *_: "export")
+    seen = []
+
+    def cancel(self):
+        seen.append((len(self.outputs), self.scope.isHidden()))
+        self.reject()
+
+    monkeypatch.setattr(ExportDialog, "exec", cancel)
+    assert not window.close_all() and len(ready.entries) == 3 and seen == [(3, True)]
+    # Skipping one image leaves it unexported, so nothing closes.
+    (tmp_path / "one" / "a_scaled_5um.tif").write_bytes(b"old")
+    monkeypatch.setattr(ExportDialog, "exec", lambda self: self.accept())
+    reply(monkeypatch, ("skip", False), ("overwrite", False))
+    assert not window.close_all() and len(ready.entries) == 3
+    assert window.close_all() and not ready.entries

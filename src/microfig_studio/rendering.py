@@ -2,7 +2,6 @@
 
 from dataclasses import dataclass, replace
 from decimal import Decimal
-from itertools import count
 from math import ceil, isfinite
 from pathlib import Path
 from typing import Literal
@@ -182,13 +181,13 @@ def _samples(canvas: QImage) -> np.ndarray:
     return np.frombuffer(canvas.bits(), np.uint8).reshape(canvas.height(), canvas.width(), 4)
 
 
-def save_overlay(annotation: Annotation, path: str | Path) -> Path:
+def save_overlay(annotation: Annotation, path: str | Path, *, overwrite: bool = False, protected=()) -> Path:
     """Publish a native-size transparent PNG after checking every decoded sample."""
     target = Path(path).absolute()
     if target.suffix.lower() != ".png":
         raise ImageError("Choose a .png destination.")
     info = annotation.info
-    with verified_output(info, target) as temporary:
+    with verified_output(info, target, overwrite=overwrite, protected=protected) as temporary:
         canvas = QImage(info.width, info.height, QImage.Format_RGBA8888)
         if canvas.isNull():
             raise ImageError("Insufficient memory for a full-size RGBA overlay.")
@@ -202,30 +201,25 @@ def save_overlay(annotation: Annotation, path: str | Path) -> Path:
     return target
 
 
-def export(image: Image, annotation: Annotation, folder: str | Path,
-           mode: Literal["tiff", "overlay", "both"] = "both") -> tuple[Path, ...]:
-    """Choose matching unused filenames and verify each output independently."""
-    if mode not in ("tiff", "overlay", "both"):
-        raise ValueError("Choose tiff, overlay or both.")
+def overlay_path(target: Path) -> Path:
+    return target.with_name(target.stem + "_overlay.png")
+
+
+def export(image: Image, annotation: Annotation, target: str | Path, *, compression: str = "none",
+           overlay: bool = False, overwrite: bool = False, protected=()) -> tuple[Path, ...]:
+    """Save the annotated TIFF and optionally its overlay. Verify each independently."""
     if image.info != annotation.info:
         raise ImageError("The calibration belongs to a different image.")
-    base = image.info.path.stem
-    for number in count(1):
-        stem = base if number == 1 else f"{base}_{number}"
-        tiff = Path(folder) / f"{stem}_sb.tif"
-        png = Path(folder) / f"{stem}_overlay.png"
-        targets = {"both": (png, tiff), "tiff": (tiff,), "overlay": (png,)}[mode]
-        if not any(p.exists() or p.is_symlink() for p in targets):
-            break
-    results = []
-    try:
-        if png in targets:
-            results.append(save_overlay(annotation, png))
-        if tiff in targets:
-            results.append(save_tiff(composite(image, annotation), tiff))
-    except (OSError, ImageError, MemoryError) as exc:
-        # Keep any verified output if a subsequent independent export fails.
-        if results:
-            exc.add_note(f"Overlay already saved to {results[0]}")
-        raise
+    target = Path(target)
+    png = overlay_path(target)
+    if overlay and not overwrite and (png.exists() or png.is_symlink()):
+        raise FileExistsError(png)
+    options = dict(overwrite=overwrite, protected=protected)
+    results = [save_tiff(composite(image, annotation), target, compression=compression, **options)]
+    if overlay:
+        try:
+            results.append(save_overlay(annotation, png, **options))
+        except (OSError, ImageError, MemoryError) as exc:
+            exc.add_note(f"TIFF already saved to {results[0]}")
+            raise
     return tuple(results)
