@@ -68,6 +68,9 @@ def rescanned(profile: CalibrationProfile, info: ImageInfo) -> bool:
     old, new, size = profile.fingerprint, fingerprint(info), profile.reference_size
     if old is None or not (old.sampling and new.sampling) or size in (None, new.size):
         return False
+    # X alone cannot distinguish a vertical crop from a full-field rescan.
+    if old.size != size or old.sampling.y is None or new.sampling.y is None:
+        return False
     return close(new.sampling, _scaled(old.sampling, size[0] / info.width, size[1] / info.height))
 
 
@@ -107,7 +110,11 @@ def find(profiles, info: ImageInfo) -> Matches:
         if old is None or contradictions(profile, info):
             continue
         same = all(getattr(old, key) == getattr(new, key) for key in _NAMES)
-        if same and old.sampling and new.sampling and profile.reference_size == new.size:
+        # Comparing shared axes is enough to suggest a profile. Automatic
+        # application also requires the same evidence on both sides.
+        if (same and old.sampling and new.sampling
+                and (old.sampling.y is None) == (new.sampling.y is None)
+                and old.size == profile.reference_size == new.size):
             exact.append(profile)
         elif (old.sampling and new.sampling) or any(
                 getattr(old, key) and getattr(old, key) == getattr(new, key)

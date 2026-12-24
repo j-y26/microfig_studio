@@ -14,7 +14,7 @@ def test_open_preview(window, paths, gradient, rgb, monkeypatch, qt):
     source, _ = paths
     arr = np.stack([gradient, gradient[::-1], gradient[:, ::-1]], -1) if rgb else gradient
     tif.imwrite(source, arr, photometric="rgb" if rgb else "minisblack")
-    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_: (str(source), "TIFF"))
+    monkeypatch.setattr(QFileDialog, "getOpenFileNames", lambda *_: ([str(source)], "TIFF"))
     QTest.keyClick(window, Qt.Key_O, Qt.ControlModifier)
     qt.processEvents()
     assert window.image.info.path == source.resolve()

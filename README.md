@@ -1,6 +1,6 @@
 # MicroFig Studio
 
-An offline desktop viewer for microscopy TIFFs. Inspect one image, enter
+An offline desktop viewer for microscopy TIFFs. Inspect one image or a batch, enter
 verified spatial calibration, preview a horizontal scale bar and export a
 native-depth TIFF, a transparent PNG overlay or both.
 
@@ -37,8 +37,8 @@ with dependencies already installed can launch directly in WSL or Linux.
 PYTHONPATH=src .venv/bin/python -m microfig_studio.app
 ```
 
-Use a graphical desktop. WSLg uses Wayland when available. Drop one local
-TIFF or open it with Ctrl+O. Opening another image replaces the current
+Use a graphical desktop. WSLg uses Wayland when available. Drop local TIFFs or select them together
+with Ctrl+O. Opening another image replaces the current
 view only after successful decoding. No edits are written to the source.
 
 | Control | Action |
@@ -97,6 +97,30 @@ temporarily pause the interface.
 Switching tabs keeps the preview and settings intact. Appearance never
 changes the pixel size. Pixel size and length reset on each successful open,
 before any matching profile is applied.
+
+## Work with a batch
+
+Open two or more TIFFs together to show the queue beside the left toolbar.
+Use the bottom tool on that strip to hide or show the queue. Selecting another
+row restores its edits. Uncheck a row to skip it. Opening another set replaces
+the queue. Queue edits last only for the current session.
+
+1. Choose the scope above **Apply from current**. Use all checked images,
+   selected checked rows (Ctrl/Cmd or Shift), or checked images using the
+   current saved profile.
+2. Apply appearance and length independently, share calibration, or do both.
+   A blank length keeps automatic sizing per image. Confirm shared calibration
+   only for identical acquisition settings and image history. Different
+   dimensions or contradictory acquisition evidence prevent copying. Resolve
+   OME conflicts individually. Reset restores the starting appearance and
+   checks the current library again for a unique match.
+3. **Export** at the top saves the current checked image. **Review export**
+   in the queue shows the batch plan, including skipped and blocked images.
+   Check the calibration source and rendered width before exporting the ready
+   subset to a folder outside all source directories.
+4. The worker verifies one image at a time. Stop after the current file to
+   keep completed outputs. Equal filenames receive numbered suffixes.
+   Reopen the batch if an original changes on disk.
 
 ## Calibration evidence
 
@@ -312,8 +336,8 @@ and embedded ICC bytes. Allow memory for both decoded arrays. The test
 for ICC checks byte retention only. Color rendering is unverified.
 
 Raw X/Y resolution tags do not establish specimen spacing. Equivalent
-resolution fractions are compared exactly. OME physical sizes are not applied
-automatically. Confirm the pixel size in the inspector for each image. Descriptions, acquisition metadata and private
+resolution fractions are compared exactly. A unique exact profile match can apply automatically. Otherwise confirm
+the pixel size in the inspector or through the batch workflow. Descriptions, acquisition metadata and private
 tags are omitted. Keep original files for calibration and analysis.
 
 The writer blocks the source folder and its descendants. It cannot

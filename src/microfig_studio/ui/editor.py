@@ -228,7 +228,7 @@ class CalibrationEditor(QWidget):
             height = f"{spacing.y * self.info.height:.6g}" if spacing.y else "?"
             field.setText(f"{width:.6g} × {height} µm")
 
-    def emit_choice(self, candidate, message):
+    def emit_choice(self, candidate, message, *, retain_source=False):
         # Manual/profile choices outside the existing agreement tolerance need
         # their own confirmation. Invalidate any previously rendered layer first.
         self.pending = None
@@ -243,7 +243,9 @@ class CalibrationEditor(QWidget):
             if differs:
                 self.pending, candidate = candidate, None
         self.override.setVisible(self.pending is not None)
-        self.candidate = candidate if self.profile or candidate is self.detected else None
+        # Restored OME and shared measurements are independent objects even
+        # when their values match this image's metadata exactly.
+        self.candidate = candidate if retain_source else None
         self.message.setText(message)
         self.message.setStyleSheet("color: #73e3cc;" if candidate else "color: #f1be75;")
         self.next_button.setEnabled(candidate is not None)
@@ -274,8 +276,8 @@ class CalibrationEditor(QWidget):
                            if split and size.y is not None else "")
         self.y.setPlaceholderText("Unknown" if size.y is None else "Required")
         message = ("Set by the profile above." if profile
-                   else "Using OME physical pixel size.")
-        self.emit_choice(candidate, message)
+                   else f"Using {candidate.source}.")
+        self.emit_choice(candidate, message, retain_source=True)
 
     def reset_image(self, info):
         self.info = info

@@ -1,4 +1,4 @@
-"""Single-image workspace. All operations are read-only with respect to the TIFF."""
+"""TIFF workspace. All operations are read-only with respect to the TIFF."""
 
 from dataclasses import replace
 from pathlib import Path
@@ -16,6 +16,7 @@ from ..image_io import load_image
 from ..matching import Matches, find, rescanned
 from ..profiles import load, save
 from ..rendering import export, format_length
+from .batch import Queue, check_folder
 from .editor import CalibrationEditor, ScaleBarEditor
 from .library import LibraryDialog, RecordDialog
 from .profile_card import ProfileCard
@@ -148,6 +149,13 @@ class MainWindow(QMainWindow):
         tools.addWidget(self.bar_tool)
         tools.addStretch()
         body.addWidget(self.tools)
+        self.queue = Queue(self)
+        self.queue_tool = button("", "Show image queue", symbol="queue")
+        self.queue_tool.setCheckable(True)
+        self.queue_tool.toggled.connect(self.queue.setVisible)
+        self.queue_tool.hide()
+        tools.addWidget(self.queue_tool)
+        body.addWidget(self.queue)
         body.addWidget(self.viewer, 1)
         self.inspector = self.make_inspector()
         body.addWidget(self.inspector)
@@ -339,7 +347,10 @@ class MainWindow(QMainWindow):
         patch, spacing = self.editor.annotation, self.editor.spacing
         self.viewer.annotation = patch
         self.viewer.update()
-        self.export_button.setEnabled(patch is not None and self.job is None)
+        self.queue.capture()
+        included = self.queue.active < 0 or self.queue.included(self.queue.active)
+        self.export_button.setEnabled(included and patch is not None and self.job is None)
+        self.queue.save_button.setEnabled(self.job is None)
         self.export_button.setToolTip("Export the visible scale bar" if patch else
                                       "Set a valid scale bar before exporting")
         status = "Pixel size not set"
@@ -367,6 +378,14 @@ class MainWindow(QMainWindow):
                                                    self.output_folder)
         if not folder:
             return
+        if self.queue.active >= 0:
+            try:
+                check_folder(folder, self.queue.entries)
+                self.queue.entries[self.queue.active].check()
+            except (ValueError, OSError) as error:
+                QMessageBox.warning(self, "Cannot export", str(error))
+                return
+        self.queue.save_button.setEnabled(False)
         self.job = ExportJob(self.image, self.editor.annotation, folder, mode)
         self.export_button.setEnabled(False)
         self.export_button.setText("Saving…")
@@ -414,19 +433,27 @@ class MainWindow(QMainWindow):
         self.focus_mode = not self.focus_mode
         self.header.setVisible(not self.focus_mode)
         self.tools.setVisible(not self.focus_mode)
+        self.queue.setVisible(not self.focus_mode and self.queue_tool.isChecked() and bool(self.queue.entries))
         self.inspector.setVisible(not self.focus_mode and self.was_open)
 
     def choose(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Open image", "", "TIFF (*.tif *.tiff *.TIF *.TIFF)")
-        if path:
-            self.open_path(path)
+        paths, _ = QFileDialog.getOpenFileNames(self, "Open images", "", "TIFF (*.tif *.tiff *.TIF *.TIFF)")
+        if paths:
+            self.queue.open(paths)
 
     def open_path(self, path):
+        return self.show_path(path, None)
+
+    def show_path(self, path, entry):
         # Finish decoding before replacing the current image or its controls.
         try:
             if Path(path).suffix.lower() not in (".tif", ".tiff"):
                 raise ValueError("Choose a .tif or .tiff image.")
             image = load_image(path)
+            if entry:
+                entry.check()
+                if image.info != entry.info:
+                    raise ValueError("Source metadata changed. Reopen the batch.")
             # Show 16-bit files at the camera's bit depth, so 12- or 14-bit data
             # is visible and images from one camera share a range. A kept
             # range overrides this to compare a series with custom limits.
@@ -435,10 +462,14 @@ class MainWindow(QMainWindow):
             if deep:
                 depth = data_depth(image)
                 limits = self.limits if self.keep_range.isChecked() else (0, 2 ** depth - 1)
+                if entry and entry.limits and not self.keep_range.isChecked():
+                    limits, depth = entry.limits, entry.depth
             frame = preview(image, limits)
         except (OSError, ValueError, MemoryError) as error:
             QMessageBox.warning(self, "Cannot open TIFF", str(error) or "Insufficient memory.")
             return False
+        if entry is None:
+            self.queue.clear()
         self.image = image
         info = image.info
         for item in self.controls:
@@ -458,7 +489,11 @@ class MainWindow(QMainWindow):
         self.matches = Matches()
         self.editor.reset_image(info)
         self.calibration.reset_image(info)
-        self.match_profile()
+        if entry:
+            self.find_matches()
+            entry.edits.restore(self.calibration, self.editor)
+        else:
+            self.match_profile()
         self.properties.setVisible(self.info_tab.isChecked())
         dims = f"{info.width} × {info.height} px"
         channels = "RGB" if info.channels == 3 else "Grayscale"
@@ -476,7 +511,8 @@ class MainWindow(QMainWindow):
         if deep:
             self.low.setValue(limits[0])
             self.high.setValue(limits[1])
-        self.viewer.setFocus()
+        if not entry:
+            self.viewer.setFocus()
         return True
 
     def match_profile(self):
@@ -581,8 +617,8 @@ class MainWindow(QMainWindow):
 
     def dropEvent(self, event):
         urls = event.mimeData().urls()
-        if len(urls) != 1 or not urls[0].isLocalFile():
-            QMessageBox.warning(self, "Open image", "Drop one local TIFF at a time.")
+        if not urls or not all(url.isLocalFile() for url in urls):
+            QMessageBox.warning(self, "Open image", "Drop local TIFF files.")
             return
-        if self.open_path(urls[0].toLocalFile()):
+        if self.queue.open([url.toLocalFile() for url in urls]):
             event.acceptProposedAction()

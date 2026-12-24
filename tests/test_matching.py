@@ -150,3 +150,22 @@ def test_match_brings_its_preset(window, paths):
     window.settings = Settings().put(profile)
     assert window.open_path(paths[0]) and window.export_button.isEnabled()
     assert window.editor.length.text() == "" and window.editor.label.isChecked()
+
+
+def test_missing_y_does_not_prove_a_full_field_rescan(paths):
+    from microfig_studio.matching import rescanned
+
+    write_ome(paths[0], 'PhysicalSizeX="0.2" PhysicalSizeY="0.2"')
+    info = inspect_image(paths[0])
+    profile = saved(info, spacing=Spacing(0.2, 0.2))
+    partial = replace(info, acquisition=replace(info.acquisition, spacing=Spacing(0.2, None)))
+    assert find([profile], partial) == ((), (profile,))
+    assert not rescanned(profile, replace(partial, height=info.height // 2))
+    assert not rescanned(saved(partial), replace(info, height=info.height // 2))
+
+
+def test_inconsistent_reference_cannot_auto_apply(paths):
+    info = write_tag(paths[0], 0.2)
+    profile = saved(info)
+    inconsistent = replace(profile, fingerprint=replace(profile.fingerprint, size=(32, 32)))
+    assert find([inconsistent], info) == ((), (inconsistent,))

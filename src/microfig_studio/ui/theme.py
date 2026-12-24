@@ -7,6 +7,11 @@ from PySide6.QtGui import QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 
 STYLE = """
+#queue { background: #191d23; border-right: 1px solid #30363e; }
+#queue QListWidget { background: #14171c; border: none; }
+#queue QListWidget::item { padding: 7px 2px; border-bottom: 1px solid #262c34; }
+#queue QListWidget::item:selected { background: #29413f; }
+#queue QListWidget::item:focus { border-left: 2px solid #73e3cc; }
 QWidget { color: #e9eef3; font-size: 14px; }
 QMainWindow, QDialog, QMessageBox { background: #14171c; }
 QFrame#header, QFrame#tools, QScrollArea, QWidget#panel { background: #191d23; }
@@ -57,7 +62,7 @@ QTreeWidget::item:selected { background: #203d3e; color: #73e3cc; }
 QTreeWidget::branch:selected { background: #203d3e; }
 QLineEdit:focus, QComboBox:focus { border-color: #73e3cc; }
 QDoubleSpinBox:disabled { color: #798492; }
-QTreeWidget, QLineEdit, QComboBox, QDoubleSpinBox, QSpinBox { background: #101317; padding: 4px 6px; border: 1px solid #30363e; border-radius: 5px; }
+QTreeWidget, QPlainTextEdit, QLineEdit, QComboBox, QDoubleSpinBox, QSpinBox { background: #101317; padding: 4px 6px; border: 1px solid #30363e; border-radius: 5px; }
 QDoubleSpinBox:focus, QSpinBox:focus { border-color: #73e3cc; }
 QToolTip { color: #e9eef3; background: #22272f; border: 1px solid #30363e; }
 """.replace("CHECK", Path(__file__).with_name("check.svg").as_posix())
@@ -69,6 +74,7 @@ _PATHS = {
             "l-6-8q-1-2 1-2l3 3Z"),
     "zoom": "M16 10a6.5 6.5 0 1 1-13 0a6.5 6.5 0 1 1 13 0 M14 15L21 22 M7 10H12 M9.5 7.5V12.5",
     "bar": "M2 8V16 M22 8V16 M2 12H22 M7 9V12 M12 7V12 M17 9V12",
+    "queue": "M3 4H21V20H3Z M10 4V20 M3 10H10 M3 15H10",
     "panel": "M2 4H22V20H2Z M15 4V20",
     # Scale bar anchors: an image frame with a short bar in one corner.
     "top-left": "M3 5H21V19H3Z M6 8.5H11",
