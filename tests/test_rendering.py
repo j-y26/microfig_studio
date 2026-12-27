@@ -71,7 +71,7 @@ def test_exact_corners(paths, gradient, corner):
     source, output = paths
     tif.imwrite(source, gradient)
     image = load_image(source)
-    style = Style(sizing="px", margin_x=2, margin_y=3, thickness=2, corner=corner)
+    style = Style(label=False, sizing="px", margin_x=2, margin_y=3, thickness=2, corner=corner)
     patch = render(calibration(image), 2000, "nm", style)
     mask = np.zeros_like(gradient, dtype=bool)
     x = 2 if corner.endswith("left") else 19
@@ -88,7 +88,7 @@ def test_publication_sizing(paths):
     source, _ = paths
     tif.imwrite(source, np.ones((400, 2048), "u1"))
     image = load_image(source)
-    for preset, height in [(PUBLICATION_BLACK, 20), (replace(PUBLICATION_BLACK, thickness=1.5), 31),
+    for preset, height in [(PUBLICATION_BLACK, 31), (replace(PUBLICATION_BLACK, thickness=1), 20),
                            (replace(PUBLICATION_BLACK, sizing="px", thickness=7), 7)]:
         patch = render(calibration(image), 50, style=preset)
         assert patch.rgba.shape == (height, 250, 4)

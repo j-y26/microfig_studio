@@ -12,9 +12,12 @@ from PySide6.QtCore import QIODevice, QSaveFile
 from .calibration import CalibrationProfile, Fingerprint, Spacing, convert_length
 from .image_io import COMPRESSION
 from .naming import Options
-from .rendering import CORNERS, LENGTHS, SIDES, Style
+from .rendering import CORNERS, LENGTHS, SIDES, Style, default_margin_y
 
 VERSION = 1
+DEFAULTS = 2  # Raise when remembered choices should follow new defaults once
+# Sizes of the first default look.
+FORMER = dict(thickness=1, margin_x=2, margin_y=2, font_size=4.5, gap=0.7, padding=1.5)
 
 
 @dataclass(frozen=True)
@@ -44,6 +47,7 @@ class Settings:
     last_profile: str = ""
     export: Options = Options()
     version: int = VERSION
+    defaults: int = DEFAULTS
 
     def unique(self, item):
         """Number a name that is already taken by another record of the same kind."""
@@ -115,10 +119,11 @@ def _convert_points(data, *, session):
         return
     data["sizing"] = "%"
     former = dict(thickness=1, margin_x=3, margin_y=3, font_size=7, gap=1, padding=2)
-    # Sizes nobody changed follow the new default. A saved preset is always a choice.
+    # Sizes nobody changed become the first % default, which _follow_defaults updates.
+    # A saved preset is always a choice.
     untouched = session and panel == 50 and all(data[k] == v for k, v in former.items())
     for key in LENGTHS:
-        data[key] = getattr(Style(), key) if untouched else data[key] * 2540 / (72 * panel)
+        data[key] = FORMER[key] if untouched else data[key] * 2540 / (72 * panel)
 
 
 def _style(data, *, session=False):
@@ -154,6 +159,18 @@ def _export(data):
             or type(options.same_folder) is not bool or type(options.overlay) is not bool):
         raise ValueError("Invalid export options.")
     return options
+
+
+def _follow_defaults(data):
+    """Bring a session from before the current defaults up to date once. Changed looks stay."""
+    style = data.get("appearance")
+    if style and style.sizing == "%" and not style.bold and all(
+            getattr(style, k) == v for k, v in FORMER.items()):
+        new = Style()
+        style = replace(style, label=True, bold=True, **{k: getattr(new, k) for k in LENGTHS})
+        data["appearance"] = replace(style, margin_y=default_margin_y(style))
+    if "export" in data and data["export"].compression == "none":
+        data["export"] = replace(data["export"], compression=Options().compression)
 
 
 def _profile(data):
@@ -210,6 +227,11 @@ def decode(raw: bytes) -> Settings:
             data["appearance"] = _style(data["appearance"], session=True)
         if "export" in data:
             data["export"] = _export(data["export"])
+        if "defaults" not in data:
+            _follow_defaults(data)
+        elif type(data["defaults"]) is not int:
+            raise ValueError("Invalid defaults version.")
+        data["defaults"] = DEFAULTS
         settings = Settings(**data)
         if (not isinstance(settings.output_folder, str) or not isinstance(settings.last_profile, str)
                 or "\x00" in settings.output_folder):
@@ -223,7 +245,7 @@ def encode(settings: Settings, *, portable=False) -> bytes:
     data = asdict(settings)
     if portable:
         # No local folder names or session choices in a shared library.
-        for key in ("appearance", "output_folder", "last_profile", "export"):
+        for key in ("appearance", "output_folder", "last_profile", "export", "defaults"):
             data.pop(key)
     raw = json.dumps(data, default=date.isoformat, allow_nan=False, indent=2,
                      ensure_ascii=False).encode()

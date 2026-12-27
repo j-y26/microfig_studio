@@ -9,7 +9,8 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QPushButton
 
 from microfig_studio.naming import DEFAULT, Options
-from microfig_studio.profiles import Settings, decode, encode
+from microfig_studio.profiles import FORMER, Settings, decode, encode
+from microfig_studio.rendering import Style
 from microfig_studio.ui.export import ExportDialog, ExportJob
 from microfig_studio.ui.main_window import MainWindow
 
@@ -29,6 +30,7 @@ def ready(window, tmp_path):
         w.select(entry)
         window.calibration.x.setText("0.25")
         window.editor.length.setText("5")
+        window.editor.label.setChecked(False)
     w.select(w.entries[0])
     return w
 
@@ -114,9 +116,9 @@ def test_typed_name_compression_and_overlay(window, ready, tmp_path, monkeypatch
     assert folder_files(out) == ["Figure 1- A.tif", "Figure 1- A_overlay.png"]
     with tif.TiffFile(out / "Figure 1- A.tif") as f:
         assert f.pages[0].compression.name == "LZW"
-    # Choices are kept, but a name typed for one image never becomes the pattern.
+    # Choices except the extra PNG are kept, but a name typed for one image never becomes the pattern.
     dialog = ExportDialog(ready)
-    assert dialog.name.text() == "a_scaled_5um" and dialog.overlay.isChecked()
+    assert dialog.name.text() == "a_scaled_5um" and not dialog.overlay.isChecked()
     assert dialog.compression.currentData() == "lzw" and dialog.outputs[0].target.parent == out
 
 
@@ -265,6 +267,47 @@ def test_options_are_remembered(window, ready, tmp_path, monkeypatch):
     again = MainWindow(window.settings_path)
     assert again.export_options == Options("{name}_{pixel}", True, "zip", False)
     again.close()
+
+
+def test_defaults(ready):
+    dialog = ExportDialog(ready)
+    assert dialog.compression.currentData() == "lzw" and not dialog.overlay.isChecked()
+    assert dialog.note.text().endswith(
+        "Scale bar: 5 µm (20 px) · Pixel size: 0.25 µm/px, calibrated manually")
+
+
+def test_pixel_size_names_its_origin(window, tmp_path):
+    from test_matching import saved, write_tag
+    from test_metadata import write_ome
+    path = tmp_path / "ome.tif"
+    write_ome(path, 'PhysicalSizeX="0.2" PhysicalSizeY="0.2"')
+    assert window.open_path(path)
+    window.calibration.use_detected.click()
+    assert ExportDialog(window.workspace).note.text().endswith("Pixel size: 0.2 µm/px, OME physical pixel size")
+    info = write_tag(tmp_path / "tag.tif", 0.5, size=512)
+    window.settings = Settings().put(saved(info, "Scope 10x"))
+    assert window.open_path(info.path)
+    assert window.calibration.profile
+    assert ExportDialog(window.workspace).note.text().endswith("µm/px, from profile Scope 10x")
+
+
+def test_old_sessions_follow_new_defaults_once():
+    data = json.loads(encode(Settings()))
+    data["appearance"].update(FORMER, label=False, bold=False, corner="top-left")
+    data["export"]["compression"] = "none"
+    kept = decode(json.dumps(data).encode())  # Written by this version, so a choice
+    assert kept.appearance.thickness == 1 and kept.export.compression == "none"
+    del data["defaults"]
+    updated = decode(json.dumps(data).encode())
+    assert updated.appearance == Style(corner="top-left") and updated.export.compression == "lzw"
+    data["appearance"].update(corner="bottom-left", label_side="below")
+    assert decode(json.dumps(data).encode()).appearance.margin_y == 1
+    data["appearance"]["thickness"] = 3
+    data["export"]["compression"] = "zip"
+    changed = decode(json.dumps(data).encode())
+    assert (changed.appearance.thickness, changed.appearance.label) == (3, False)
+    assert changed.export.compression == "zip"
+    assert b'"defaults"' not in encode(Settings(), portable=True)
 
 
 def test_settings_without_or_with_bad_export_options():

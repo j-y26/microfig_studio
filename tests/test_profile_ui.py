@@ -214,7 +214,7 @@ def test_editing_keeps_the_open_image(window, paths):
     profile = replace(saved(write_tag(paths[0], 0.2), spacing=Spacing(0.2, 0.2)), preset_id=preset.profile_id)
     window.settings = Settings().put(preset).put(profile)
     assert window.open_path(paths[0])
-    window.editor.label.click()
+    assert window.editor.label.isChecked()
     edit = RecordDialog(window, True, profile)
     assert edit.preset.currentData() == preset.profile_id and not edit.current.isChecked()
     edit.name.setText("Renamed")

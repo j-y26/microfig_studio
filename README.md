@@ -82,12 +82,15 @@ temporarily pause the interface.
    Switching units converts an explicit length.
    Clear the field to suggest a round length (1, 2 or 5 times a power of ten)
    nearest 17.5% of the field width. Review the actual raster length in µm.
-4. Pick a color, corner and thickness, and optionally a length label with its
+4. Pick a color, corner and thickness. The length label is on by default, with its
    text size, typeface and place above or below the bar. **…** opens a custom
    color with opacity. On a grayscale image a custom color becomes the matching
    gray. **Advanced** sets size units, margins, label gap, bold and background
    padding, and shows only settings that affect the current bar. **Reset**
    restores the default look but keeps the size units.
+   - The default is a 1.5% bar with a bold label, a 1% label gap, a 2% Y margin and no
+     background. A label below the bar in a bottom corner uses a 1% Y margin. Moving the
+     label or bar switches between the two until you set your own Y margin.
    - Sizes are **%** of the image width, so bar and text look the same at 512, 1024
      or 2048 pixels when the images are shown equally wide. Whole source pixels
      are drawn, so the height is exact to half a pixel. **px** is an exact count
@@ -163,9 +166,12 @@ One window covers one or many images. Nothing is written until you confirm it.
   also accepts `{objective}` and `{pixel}`. Equal names in one folder are numbered.
 - **Folder** is the original's own folder unless you choose another. If a file already exists,
   choose **Overwrite** or **Skip**, once or for all. An open original can never be overwritten.
-- **TIFF** is uncompressed, LZW or ZIP. All three keep every pixel value. ZIP is usually the
+- **TIFF** is LZW (default), ZIP or uncompressed. All three keep every pixel value. ZIP is usually the
   smallest, and LZW can make 16-bit images larger.
 - **Also save the scale bar alone** adds a transparent PNG named `…_overlay.png`.
+  It starts unticked every time.
+- The note shows the bar length, the pixel size and where that size came from: a profile, the
+  file, or **calibrated manually** when you typed it.
 - Images that are not ready are listed with the reason. Untick any you want to leave out.
 
 Files are written and verified one at a time. If one fails, the others continue and the reason
@@ -341,13 +347,13 @@ tiff, png = export(image, annotation, "exports/sample_scaled_50um.tif", overlay=
 - `export` returns the saved paths. Without `overlay=True` it writes only the TIFF.
   Set `compression` to `"none"`, `"lzw"` or `"zip"`. An existing file raises
   `FileExistsError` unless you pass `overwrite=True`. Each file is verified independently.
-- The default is a white, unlabeled, bottom-right bar. Other presets include
+- Without a style, `render` draws a white, unlabeled, bottom-right bar. Other presets include
   `PUBLICATION_BLACK` and `LABELED_WHITE`. Labels show the requested length.
   The bar keeps its corner margin. A label is centred over the bar, moving
   inward when it is wider. Labels sit at the same height for every
   unit. `label_side="below"` puts the label under the bar. Glyphs vary slightly when
   Arial is replaced. `font_for("Arial")` returns the typeface in use.
-- Sizes are percentages of the image width. The defaults are a 1% bar and 4.5% text.
+- Sizes are percentages of the image width. The defaults are a 1.5% bar and 4.5% text.
   Use `Style(sizing="px")` for source pixels.
   Thickness, margins, padding, gap and font size share this unit.
   These settings never change the calculated bar length.

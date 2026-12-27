@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
 from ..calibration import Calibration, Candidate, Spacing, convert_length
 from ..matching import contradictions
 from ..rendering import (
-    CORNERS, LENGTHS, PUBLICATION_WHITE, SIDES, Style, font_for, font_key, format_length, installed_fonts, render,
+    CORNERS, LENGTHS, SIDES, Style, default_margin_y, font_for, font_key, format_length, installed_fonts, render,
 )
 from .theme import icon
 
@@ -330,7 +330,7 @@ class CalibrationEditor(QWidget):
                 message += "\nNon-square pixels. The horizontal bar uses X."
         except ValueError as error:
             message = str(error)
-        manual = Candidate(self.info, spacing, "Manual entry") if spacing else None
+        manual = Candidate(self.info, spacing, "Calibrated manually") if spacing else None
         self.emit_choice(manual, message)
 
 
@@ -461,6 +461,7 @@ class ScaleBarEditor(QWidget):
         self.annotation = None
         self.unit = "µm"
         self.size_unit = Style().sizing
+        self.default_margin = Style().margin_y  # Percent, for the current label position
         self.updating = False
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -633,6 +634,7 @@ class ScaleBarEditor(QWidget):
         self.backdrop.setChecked(style.background is not None)
         self.show_font(style.font_family)
         self.side.setCurrentIndex(SIDES.index(style.label_side))
+        self.default_margin = default_margin_y(style)
         self.updating = False
         self.refresh()
 
@@ -655,7 +657,7 @@ class ScaleBarEditor(QWidget):
         # Apply the controls as one change so intermediate sizes cannot render.
         # The size unit is a way of working, so it stays.
         self.updating = True
-        default = PUBLICATION_WHITE
+        default = Style()
         self.color.set_rgba(default.color)
         self.back_color.set_rgba(BACKGROUND)
         self.corner.set_index(CORNERS.index(default.corner))
@@ -665,12 +667,26 @@ class ScaleBarEditor(QWidget):
         self.show_font(default.font_family)
         self.side.setCurrentIndex(SIDES.index(default.label_side))
         self.set_sizes({key: getattr(default, key) for key in LENGTHS}, default.sizing)
+        self.default_margin = default_margin_y(default)
         self.updating = False
         self.refresh()
 
     def style_changed(self):
         if not self.updating:
+            self.follow_label()
             self.refresh()
+
+    def follow_label(self):
+        """Move an unchanged Y margin to the default for the new label position."""
+        margin = default_margin_y(self.style_settings())
+        previous, self.default_margin = self.default_margin, margin
+        if margin == previous or self.info is None:
+            return
+        spin = self.sizes["margin_y"]
+        factor = self.px_per_unit("%") / self.px_per_unit(self.size_unit)
+        if spin.value() == round(previous * factor, spin.decimals()):
+            with QSignalBlocker(spin):
+                spin.setValue(margin * factor)
 
     def style_settings(self):
         return Style(
@@ -706,7 +722,7 @@ class ScaleBarEditor(QWidget):
                 raise ValueError("Set the pixel size to preview and export.")
             if not self.visible_bar.isChecked():
                 raise ValueError("Bar hidden. Export is paused.")
-            calibration = Calibration((self.candidate or Candidate(self.info, self.spacing, "Manual entry"),))
+            calibration = Calibration((self.candidate or Candidate(self.info, self.spacing, "Calibrated manually"),))
             if self.length.text().strip():
                 length = number(self.length.text(), "length")
             else:

@@ -18,7 +18,7 @@ class Options:
 
     pattern: str = DEFAULT
     same_folder: bool = True
-    compression: str = "none"
+    compression: str = "lzw"
     overlay: bool = False
 
 

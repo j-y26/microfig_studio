@@ -162,7 +162,6 @@ class ExportDialog(QDialog):
         self.compression.setToolTip("All are lossless. ZIP is usually smallest. LZW can enlarge 16-bit images.")
         form.addRow("TIFF", self.compression)
         self.overlay = QCheckBox("Also save the scale bar alone as a transparent PNG")
-        self.overlay.setChecked(saved.overlay)
         self.overlay.toggled.connect(self.refresh)
         layout.addWidget(self.overlay)
 
@@ -271,7 +270,7 @@ class ExportDialog(QDialog):
         with QSignalBlocker(self.rows):
             for index, output in enumerate(self.outputs):
                 row = self.rows.topLevelItem(index)
-                text, color = self.describe(output, options.overlay)
+                text, color = self.describe(output, options.overlay, brief=True)
                 flags = row.flags()
                 row.setFlags(flags & ~Qt.ItemIsUserCheckable if output.problem else flags | Qt.ItemIsUserCheckable)
                 skip = output.problem or output.entry in self.skipped
@@ -294,13 +293,19 @@ class ExportDialog(QDialog):
             self.note.setStyleSheet("")
         self.count()
 
-    def describe(self, output, overlay):
+    def describe(self, output, overlay, brief=False):
         if output.problem:
             return output.problem, "#f1be75"
         entry, bar = output.entry, output.entry.patch.geometry
         unit, profile, candidate = entry.edits.unit, entry.edits.profile, entry.edits.candidate
-        source = profile.name if profile else candidate.source if candidate else "Manual entry"
-        text = f"{format_length(convert_length(bar.requested_um, 'µm', unit))} {unit} · {bar.width_px} px · {source}"
+        source = f"from profile {profile.name}" if profile else candidate.source if candidate else "calibrated manually"
+        if not source[:2].isupper():  # Keep acronyms such as OME
+            source = source[0].lower() + source[1:]
+        length = f"{format_length(convert_length(bar.requested_um, 'µm', unit))} {unit} ({bar.width_px} px)"
+        spacing = entry.spacing
+        pixel = f"{spacing.x:.6g}" + (f" × {spacing.y:.6g}" if spacing.anisotropic and spacing.y else "")
+        text = (f"{length} · {pixel} µm/px, {source}" if brief else
+                f"Scale bar: {length} · Pixel size: {pixel} µm/px, {source}")
         if bar.target_px < 1:
             text += " · rounded from below one pixel"
         existing = output.existing(overlay)

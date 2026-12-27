@@ -37,19 +37,20 @@ def ink(patch):
 
 def test_default_look():
     style = Style()
-    assert (style.sizing, style.thickness, style.font_size, style.label) == ("%", 1, 4.5, False)
+    assert (style.sizing, style.thickness, style.font_size, style.label) == ("%", 1.5, 4.5, True)
+    assert (style.gap, style.margin_y, style.bold, style.background) == (1, 2, True, None)
     assert (style.font_family, style.label_side) == ("Arial", "above")
 
 
 def test_bar_is_equally_high_at_any_pixel_count(tmp_path):
-    patches = {w: bar(tmp_path, w) for w in (512, 1024, 2048, 4096)}
+    patches = {w: bar(tmp_path, w, label=False, thickness=1) for w in (512, 1024, 2048, 4096)}
     assert {w: p.rgba.shape[0] for w, p in patches.items()} == {512: 5, 1024: 10, 2048: 20, 4096: 41}
     for width, patch in patches.items():
         # Never further than half a source pixel from the exact share of the image.
         assert abs(patch.rgba.shape[0] - width / 100) <= 0.5
         assert abs(patch.rgba.shape[1] - width / 10) <= 0.5
         assert abs(width - patch.x - patch.rgba.shape[1] - width / 50) <= 0.5
-    assert bar(tmp_path, 1024, height=512).rgba.shape[0] == bar(tmp_path, 1024, height=2048).rgba.shape[0] == 10
+    assert all(bar(tmp_path, 1024, height=h, label=False).rgba.shape[0] == 15 for h in (512, 2048))
 
 
 def test_label_grows_with_the_image(qt, tmp_path):
@@ -60,7 +61,7 @@ def test_label_grows_with_the_image(qt, tmp_path):
 def test_one_profile_gives_one_bar_height(window, tmp_path):
     """The preset travels with the profile, whatever look was on screen before."""
     first = write_tag(tmp_path / "a1.tif", 0.5, size=512)
-    preset = Preset("Bar", Style(thickness=1.5), 50)
+    preset = Preset("Bar", Style(label=False), 50)
     window.settings = Settings().put(preset).put(replace(saved(first), preset_id=preset.profile_id))
     files = [first.path, write_tag(tmp_path / "b2.tif", 0.5, size=512).path]
     assert window.workspace.open(files)
@@ -167,15 +168,42 @@ def test_label_controls(window, tmp_path):
     assert window.open_path(blank(tmp_path / "a.tif", 512))
     window.calibration.x.setText("0.5")
     editor = window.editor
-    editor.label.click()
     above = editor.annotation.rgba
     editor.side.setCurrentIndex(1)
     assert editor.style_settings().label_side == "below"
     assert not np.array_equal(editor.annotation.rgba, above)
     editor.reset_button.click()
     assert editor.style_settings() == Style()
-    assert editor.sizes["thickness"].text() == "1 %" and editor.sizes["font_size"].text() == "4.5 %"
+    assert editor.sizes["thickness"].text() == "1.5 %" and editor.sizes["font_size"].text() == "4.5 %"
     assert [editor.sizing.itemText(i) for i in range(editor.sizing.count())] == ["%", "px"]
+
+
+def test_margin_follows_the_label_until_changed(window, tmp_path):
+    assert window.open_path(blank(tmp_path / "a.tif", 1024))
+    window.calibration.x.setText("0.5")
+    editor = window.editor
+    margin, below = editor.sizes["margin_y"], lambda on: editor.side.setCurrentIndex(int(on))
+    below(True)
+    assert margin.value() == 1 and editor.sizes["gap"].value() == 1
+    assert ink(editor.annotation)[1] + editor.annotation.y == 1024 - 10
+    editor.corner.group.button(CORNERS.index("top-right")).click()
+    assert margin.value() == 2
+    editor.corner.group.button(CORNERS.index("bottom-right")).click()
+    assert margin.value() == 1
+    editor.label.click()
+    assert margin.value() == 2
+    editor.label.click()
+    editor.sizing.setCurrentText("px")
+    below(False)
+    assert margin.value() == pytest.approx(20.48)
+    below(True)
+    assert margin.value() == pytest.approx(10.24)
+    margin.setValue(30)
+    below(False)
+    assert margin.value() == 30
+    # A preset is used exactly as saved.
+    editor.apply_style(Style(label_side="below"))
+    assert editor.style_settings() == Style(label_side="below")
 
 
 # Whole organisms

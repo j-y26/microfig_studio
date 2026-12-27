@@ -34,15 +34,15 @@ class Style:
 
     corner: str = "bottom-right"
     sizing: Literal["%", "px"] = "%"
-    thickness: float = 1
+    thickness: float = 1.5
     margin_x: float = 2
     margin_y: float = 2
     color: RGBA = (255, 255, 255, 255)
-    label: bool = False
+    label: bool = True
     font_size: float = 4.5
     font_family: str = "Arial"
-    bold: bool = False
-    gap: float = 0.7
+    bold: bool = True
+    gap: float = 1
     background: RGBA | None = None
     padding: float = 1.5
     label_side: Literal["above", "below"] = "above"
@@ -56,9 +56,15 @@ class Style:
         raise ValueError("Use % or px.")
 
 
-PUBLICATION_WHITE = Style()
-PUBLICATION_BLACK = Style(color=(0, 0, 0, 255))
-LABELED_WHITE = Style(label=True)
+PUBLICATION_WHITE = Style(label=False)
+PUBLICATION_BLACK = Style(label=False, color=(0, 0, 0, 255))
+LABELED_WHITE = Style()
+
+
+def default_margin_y(style: Style) -> float:
+    """Percent. Text at the bottom edge already keeps room for descenders, so it needs less."""
+    at_edge = style.label and style.label_side == "below" and style.corner.startswith("bottom")
+    return 1 if at_edge else Style().margin_y
 
 
 @dataclass(frozen=True, eq=False)

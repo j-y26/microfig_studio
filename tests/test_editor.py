@@ -77,7 +77,6 @@ def test_no_stale_bar(window, editor, paths):
     assert "fit" in editor.message.text() and not window.export_button.isEnabled()
     editor.reset_button.click()
     assert window.export_button.isEnabled()
-    editor.label.click()
     other = paths[0].with_name("another.tif")
     tif.imwrite(other, np.ones((256, 512), dtype="uint8"))
     assert window.open_path(other)
@@ -92,6 +91,7 @@ def test_style_and_placement(editor, window, monkeypatch):
     black.click()
     assert np.all(editor.annotation.rgba[..., :3] == 0)
     white.click()
+    editor.label.click()
     # Dependent settings stay hidden until they can affect the bar.
     assert not editor.main.isRowVisible(editor.sizes["font_size"])
     assert not editor.form.isRowVisible(editor.sizes["padding"])
@@ -102,7 +102,6 @@ def test_style_and_placement(editor, window, monkeypatch):
     editor.sizes["margin_y"].setValue(3)
     editor.backdrop.click()
     assert editor.form.isRowVisible(editor.sizes["padding"])
-    editor.bold.click()
     for index, corner in enumerate(CORNERS):
         editor.corner.group.button(index).click()
         patch = editor.annotation
@@ -142,6 +141,7 @@ def test_export_matches_preview(window, editor, paths, qt):
     original = source.read_bytes()
     window.fit_intensity()
     window.calibration.x.setText("0.2")
+    editor.label.setChecked(False)
     editor.sizing.setCurrentText("px")
     for key, value in [("thickness", 4), ("margin_x", 3), ("margin_y", 3)]:
         editor.sizes[key].setValue(value)
@@ -212,8 +212,9 @@ def test_unit_text_footer_and_reset_panel(window, editor):
     editor.units.setCurrentText("nm")
     assert editor.length.placeholderText() == "Auto · 20000"
     editor.label.click()
-    editor.reset_button.click()
     assert not editor.label.isChecked()
+    editor.reset_button.click()
+    assert editor.label.isChecked()
 
 
 def test_size_units_convert_without_changing_the_bar(window, editor):
@@ -231,7 +232,8 @@ def test_size_units_convert_without_changing_the_bar(window, editor):
     assert editor.sizes["thickness"].value() == pytest.approx(4.61)
     editor.reset_button.click()
     assert editor.sizing.currentText() == "px"
-    assert editor.annotation.rgba.shape[0] == 5
+    # 1.5% of 512 px.
+    assert editor.sizes["thickness"].value() == pytest.approx(7.68)
 
 
 def test_calibration_units(window, editor):
