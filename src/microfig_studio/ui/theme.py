@@ -48,7 +48,9 @@ QPushButton#disclosure:hover { background: transparent; color: #e9eef3; }
 QPushButton#disclosure:checked { background: transparent; color: #e9eef3; }
 QPushButton#export:enabled { background: #73e3cc; color: #101c1b; font-weight: bold; }
 QPushButton#export:hover:enabled { background: #93efdd; }
-QMenu, QComboBox QAbstractItemView { background: #22272F; selection-background-color: #31534f; }
+QMenu, QComboBox QAbstractItemView, QListView { background: #22272F; selection-background-color: #31534f; }
+QListView { border: 1px solid #30363e; }
+QListView::item { padding: 4px; }
 QMenu::item { padding: 9px 16px; }
 QMenu::item:selected { background: #31534f; }
 QCheckBox { spacing: 8px; }
@@ -73,6 +75,9 @@ QPushButton#close:hover { background: #3a434e; color: #e9eef3; }
 QLineEdit:focus, QComboBox:focus { border-color: #73e3cc; }
 QDoubleSpinBox:disabled { color: #798492; }
 QTreeWidget, QPlainTextEdit, QLineEdit, QComboBox, QDoubleSpinBox, QSpinBox { background: #101317; padding: 4px 6px; border: 1px solid #30363e; border-radius: 5px; }
+QComboBox::drop-down { subcontrol-origin: padding; subcontrol-position: center right; width: 26px; border: none; }
+QComboBox::down-arrow { image: url("CHEVRON"); width: 12px; height: 12px; }
+QComboBox QLineEdit { background: transparent; border: none; padding: 0; }
 QDoubleSpinBox:focus, QSpinBox:focus { border-color: #73e3cc; }
 QToolTip { color: #e9eef3; background: #22272f; border: 1px solid #30363e; }
 """
@@ -88,7 +93,9 @@ def px(size: int) -> int:
 def stylesheet() -> str:
     """The style at the current text size. Hairlines of 1 or 2 px stay sharp."""
     scaled = re.sub(r"\b(\d+)px", lambda m: m[0] if int(m[1]) <= 2 else f"{px(int(m[1]))}px", STYLE)
-    return scaled.replace("CHECK", Path(__file__).with_name("check.svg").as_posix())
+    for name in ("check", "chevron"):
+        scaled = scaled.replace(f'"{name.upper()}"', f'"{Path(__file__).with_name(name + ".svg").as_posix()}"')
+    return scaled
 
 
 def fix(widget, width=0, height=0, icon=0):

@@ -11,6 +11,10 @@ PRINT_LIMIT = 10
 TOLERANCE = 0.01
 _NAMES = {"instrument": "microscope", "device": "camera", "objective": "objective",
           "binning": "binning", "zoom": "zoom"}
+IMMERSIONS = "Air", "Water", "Oil", "Silicone", "Glycerol"
+_POWER = r"(\d+(?:\.\d+)?)\s*[x×]"
+_MEDIA = {"air": "Air", "dry": "Air", "water": "Water", "wi": "Water", "oil": "Oil", "sil": "Silicone",
+          "silicone": "Silicone", "gly": "Glycerol", "glyc": "Glycerol", "glycerol": "Glycerol"}
 
 
 class Matches(NamedTuple):
@@ -36,8 +40,39 @@ def fingerprint(info: ImageInfo) -> Fingerprint:
 
 def lens(objective: str) -> str:
     """Shorten a lens designation such as PLAN APO 40XC to 40x, for labels only."""
-    match = re.search(r"(\d+(?:\.\d+)?)\s*[x×]", objective, re.I)
+    match = re.search(_POWER, objective, re.I)
     return match[1] + "x" if match else objective
+
+
+def split_lens(text: str) -> tuple[str, str]:
+    """Read magnification and immersion. Text without a magnification stays as it is."""
+    text = text.strip()
+    if re.fullmatch(r"\d+(\.\d+)?", text):
+        return text + "x", ""
+    if not re.search(_POWER, text, re.I):
+        return text, ""
+    # Take the magnification out first, so 25XW and 40xOil give whole words.
+    rest = re.sub(_POWER, " ", text, flags=re.I)
+    medium = next((_MEDIA[w] for w in re.findall(r"[a-z]+", rest.lower()) if w in _MEDIA), "")
+    # A single W is too short to trust in lower case.
+    if not medium and re.search(r"\bW\b", rest):
+        medium = "Water"
+    return lens(text), medium
+
+
+def lens_label(text: str) -> str:
+    """Write an objective as 40x Oil, or 40x if the immersion is unknown."""
+    return " ".join(filter(None, split_lens(text)))
+
+
+def suggest_lens(info: ImageInfo) -> tuple[str, str]:
+    """Magnification and immersion to start from. A low NA suggests air, it does not prove it."""
+    power, medium = split_lens(fingerprint(info).objective)
+    try:
+        dry = 0 < float(info.acquisition.na) <= 0.95
+    except ValueError:
+        dry = False
+    return power, medium or ("Air" if power and dry else "")
 
 
 def agreement(profile: CalibrationProfile, info: ImageInfo) -> list[str]:

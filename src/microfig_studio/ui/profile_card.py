@@ -5,7 +5,7 @@ from PySide6.QtWidgets import (
     QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
 )
 
-from ..matching import agreement, lens, rescanned
+from ..matching import agreement, lens_label, rescanned
 from ..rendering import format_length
 
 HISTORY = {"crop": "Smaller area, same pixel size", "resize": "Same field, other pixel count",
@@ -123,11 +123,12 @@ class ProfileCard(QFrame):
             button.deleteLater()
         self.buttons = []
         # Short objective labels fit side by side, but only when they tell setups apart.
-        names = [lens(p.objective) for p in profiles]
-        if len(names) == 1 or len(set(names)) < len(names) or not all(0 < len(n) <= 6 for n in names):
+        names = [lens_label(p.objective) for p in profiles]
+        if len(names) == 1 or len(set(names)) < len(names) or not all(0 < len(n) <= 13 for n in names):
             names = [p.name for p in profiles]
         self.names = names
-        self.columns = columns = 3 if all(len(n) <= 6 for n in names) else 1
+        longest = max(map(len, names), default=0)
+        self.columns = columns = 3 if longest <= 6 else 2 if longest <= 13 else 1
         for i, (name, profile) in enumerate(zip(names, profiles)):
             button = QPushButton(name, objectName="action")
             button.setToolTip(f"{profile.name} · {format_length(profile.spacing.x)} µm/px")

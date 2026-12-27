@@ -10,7 +10,8 @@ from test_metadata import write_ome
 
 from microfig_studio.calibration import CalibrationProfile, Spacing
 from microfig_studio.image_io import inspect_image
-from microfig_studio.matching import contradictions, find, fingerprint
+from microfig_studio.matching import contradictions, find, fingerprint, lens_label, split_lens, suggest_lens
+from microfig_studio.metadata import Acquisition
 from microfig_studio.profiles import Preset, Settings, decode, encode
 from microfig_studio.rendering import Style
 
@@ -169,3 +170,22 @@ def test_inconsistent_reference_cannot_auto_apply(paths):
     profile = saved(info)
     inconsistent = replace(profile, fingerprint=replace(profile.fingerprint, size=(32, 32)))
     assert find([inconsistent], info) == ((), (inconsistent,))
+
+
+@pytest.mark.parametrize("text,parts", [
+    ("Plan Apo Lambda S 40XC Sil", ("40x", "Silicone")), ("HC PL APO 63x/1.40 OIL CS2", ("63x", "Oil")),
+    ("LD C-Apochromat 40x/1.1 W Korr", ("40x", "Water")), ("Apo LWD 25XW", ("25x", "Water")),
+    ("HC PL FLUOTAR 10x/0.30 DRY", ("10x", "Air")), ("63x GLYC", ("63x", "Glycerol")),
+    ("PLAN APO λD 10x OFN25 DIC N1", ("10x", "")), ("40x Oil", ("40x", "Oil")), ("2.5×", ("2.5x", "")),
+    ("40xOil", ("40x", "Oil")), ("40", ("40x", "")), ("Lens A", ("Lens A", "")), ("", ("", ""))])
+def test_split_lens(text, parts):
+    assert split_lens(text) == parts
+    assert lens_label(text) == " ".join(filter(None, parts))
+
+
+@pytest.mark.parametrize("name,na,parts", [
+    ("Plan 10x", "0.450000", ("10x", "Air")), ("Plan 40x", "1.250000", ("40x", "")), ("Plan 10x", "", ("10x", "")),
+    ("Plan 10x", "bad", ("10x", "")), ("Plan 40XC Sil", "0.8", ("40x", "Silicone")), ("", "0.4", ("", ""))])
+def test_suggest_lens(paths, name, na, parts):
+    info = replace(write_tag(paths[0], 0.2), acquisition=Acquisition(objective=name, na=na))
+    assert suggest_lens(info) == parts

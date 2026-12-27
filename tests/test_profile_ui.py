@@ -5,15 +5,20 @@ from dataclasses import replace
 import numpy as np
 import pytest
 import tifffile as tif
+from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtGui import QWheelEvent
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QComboBox, QFileDialog, QStyle, QStyleOptionComboBox
 from test_matching import saved, write_camera, write_tag
 from test_metadata import write_ome
 
-from microfig_studio.calibration import Spacing
+from microfig_studio.calibration import CalibrationProfile, Spacing
 from microfig_studio.image_io import inspect_image
-from microfig_studio.profiles import Preset, Settings
+from microfig_studio.profiles import Preset, Settings, decode
 from microfig_studio.rendering import Style
 from microfig_studio.ui import main_window
-from microfig_studio.ui.library import LibraryDialog, RecordDialog
+from microfig_studio.ui.library import LibraryDialog, MoveDialog, Pick, RecordDialog
+from microfig_studio.ui.theme import px, set_text_size
 
 
 def test_save_then_reopen_without_clicks(window, paths):
@@ -26,18 +31,18 @@ def test_save_then_reopen_without_clicks(window, paths):
     dialog = RecordDialog(window, True)
     assert dialog.warning.isHidden()
     dialog.fields["instrument"].setText("Scanner")
-    dialog.fields["objective"].setText("Lens 40X oil")
-    assert dialog.name.text() == "Scanner · 40x · 64×64"
+    dialog.fields["objective"].setText("Lens 40X oil")  # Reads as 40x Oil
+    assert dialog.name.text() == "Scanner · 40x Oil · 64×64"
     dialog.store()
     # The new profile is used at once and linked to a preset with the typed length.
     profile, = window.settings.profiles
-    assert window.calibration.profile == profile and card.name == "✓ Scanner · 40x · 64×64"
+    assert window.calibration.profile == profile and card.name == "✓ Scanner · 40x Oil · 64×64"
     preset = window.settings.preset(profile)
-    assert (preset.name, preset.length) == ("Scanner · 40x", 3)
+    assert (preset.name, preset.length) == ("Scanner · 40x Oil", 3)
     assert window.open_path(paths[0])
     assert window.editor.spacing == Spacing(0.2, 0.2) and window.editor.length.text() == "3"
-    assert "file resolution" in card.reason.text() and card.preset.full.startswith("Preset · Scanner · 40x")
-    assert window.status.text().startswith("Scanner · 40x")
+    assert "file resolution" in card.reason.text() and card.preset.full.startswith("Preset · Scanner · 40x Oil")
+    assert window.status.text().startswith("Scanner · 40x Oil")
     # A manual edit leaves the profile and offers it again.
     window.calibration.x.setText("0.3")
     assert window.calibration.profile is None and len(card.buttons) == 1
@@ -235,3 +240,161 @@ def test_preset_length_only_when_typed(window, paths, length, expected):
     record.store()
     preset, = window.settings.presets
     assert (preset.length, preset.unit) == (expected, "nm")
+
+
+def test_pick_filters_and_types(qt):
+    pick = Pick("Hint", ["Beta", "Alpha", "", "Beta"])
+    assert [pick.itemText(i) for i in range(pick.count())] == ["Alpha", "Beta"]
+    assert pick.currentText() == "" and pick.lineEdit().placeholderText() == "Hint"
+    finder = pick.completer()
+    finder.setCompletionPrefix("et")
+    assert finder.completionCount() == 1 and finder.currentCompletion() == "Beta"
+    pick.lineEdit().setText("New")
+    assert pick.currentText() == "New" and pick.count() == 2
+
+
+def test_pick_reuses_spelling(window, qt):
+    window.settings = Settings().put(replace(saved_by_hand(), collection="Imaging Facility"))
+    dialog = MoveDialog(window, window.settings.profiles, window.settings)
+    dialog.show()
+    dialog.collection.clear()
+    dialog.collection.setFocus()
+    QTest.keyClicks(dialog.collection, "imaging facility")
+    QTest.keyClick(dialog.collection, Qt.Key_Tab)
+    qt.processEvents()
+    assert dialog.place()["collection"] == "Imaging Facility"
+    # The default button can take the text while the cursor is still in the field.
+    dialog.collection.setText("IMAGING facility")
+    assert dialog.place()["collection"] == "Imaging Facility"
+
+
+def test_pick_ignores_the_wheel(qt):
+    pick = Pick("Hint", ["Alpha", "Beta"])
+    pick.lineEdit().setText("Alpha")
+    QApplication.sendEvent(pick, QWheelEvent(QPointF(5, 5), QPointF(5, 5), QPoint(), QPoint(0, -120), Qt.NoButton,
+                                             Qt.NoModifier, Qt.NoScrollPhase, False))
+    assert pick.currentText() == "Alpha"
+
+
+@pytest.mark.parametrize("percent", [90, 100, 150])
+def test_arrow_has_room(window, qt, percent):
+    set_text_size(percent, window)
+    try:
+        dialog = RecordDialog(window, True, typed=True)
+        dialog.show()
+        qt.processEvents()
+        for combo in dialog.findChildren(QComboBox):
+            option = QStyleOptionComboBox()
+            combo.initStyleOption(option)
+            arrow = combo.style().subControlRect(QStyle.CC_ComboBox, option, QStyle.SC_ComboBoxArrow, combo)
+            assert arrow.width() >= px(24) and arrow.right() < combo.width() - 1
+    finally:
+        set_text_size(100, window)
+
+
+def test_known_values_are_offered(window):
+    window.settings = Settings().put(replace(saved_by_hand(), reference_size=(1600, 1200)))
+    dialog = RecordDialog(window, True, typed=True)
+    shown = [dialog.sizes.itemText(i) for i in range(dialog.sizes.count())]
+    assert shown == ["512 × 512", "1024 × 1024", "1600 × 1200", "2048 × 2048"]
+
+
+def saved_by_hand(**more):
+    return CalibrationProfile("By hand", "", Spacing(0.5, 0.5), "Test", instrument="Scope", **more)
+
+
+def test_suggestions_follow_the_theme(window, qt):
+    window.settings = Settings().put(replace(saved_by_hand(), instrument="A very long microscope name " * 4))
+    dialog = RecordDialog(window, True, window.settings.profiles[0])
+    popup = dialog.picks["instrument"].completer().popup()
+    popup.ensurePolished()
+    assert popup.palette().base().color().name() == "#22272f" and popup.font().pixelSize() == px(16)
+    # A long name shows its beginning, and all of it in the tooltip.
+    edit = dialog.fields["instrument"]
+    assert edit.cursorPosition() == 0 and edit.toolTip() == edit.text()
+
+
+def test_pick_keeps_an_exact_spelling(qt):
+    pick = Pick("Hint", ["Lab", "lab"])
+    for text in ("Lab", "lab"):
+        pick.lineEdit().setText(text)
+        assert pick.value() == text
+
+
+LONG = "Plan Apo Lambda S 40XC Sil"
+
+
+def write_lens(path, model=LONG):
+    write_ome(path, 'PhysicalSizeX="0.2" PhysicalSizeY="0.2"')
+    raw = path.read_bytes()
+    old = b'Model="Test 25x" NominalMagnification="1" LensNA="0.75"'
+    new = f'Model="{model}"'.encode()
+    assert old in raw and len(new) <= len(old)
+    path.write_bytes(raw.replace(old, new.ljust(len(old))))
+    return inspect_image(path)
+
+
+def choose(dialog, medium):
+    dialog.immersion.setCurrentIndex(dialog.immersion.findData(medium))
+
+
+def test_objective_from_file(window, paths):
+    dialog = RecordDialog(window, True, info=write_lens(paths[0]))
+    assert dialog.fields["objective"].text() == "40x" and dialog.immersion.currentData() == "Silicone"
+    assert dialog.recorded.full == f"File says: {LONG}"
+    dialog.store()
+    item, = window.settings.profiles
+    assert item.objective == "40x Silicone" and item.fingerprint.objective == LONG
+
+
+def test_immersion_can_be_changed(window, paths):
+    dialog = RecordDialog(window, True, info=write_lens(paths[0]))
+    choose(dialog, "Oil")
+    assert "40x Oil" in dialog.name.text()
+    dialog.store()
+    assert window.settings.profiles[0].objective == "40x Oil"
+    assert window.open_path(paths[0])
+    assert window.calibration.profile == window.settings.profiles[0]
+
+
+@pytest.mark.parametrize("typed,medium,expected", [
+    ("40", "", "40x"), ("40", "Air", "40x Air"), ("40X oil", "Water", "40x Oil"), ("Lens A", "", "Lens A"),
+    ("", "", "")])
+def test_typed_objective(window, typed, medium, expected):
+    dialog = RecordDialog(window, True, typed=True)
+    choose(dialog, medium)
+    dialog.fields["objective"].setText(typed)
+    assert dialog.objective() == expected
+
+
+def test_untouched_objective_survives(window):
+    window.settings = Settings().put(replace(saved_by_hand(), objective=LONG))
+    dialog = RecordDialog(window, True, window.settings.profiles[0])
+    assert dialog.fields["objective"].text() == "40x" and dialog.immersion.currentData() == "Silicone"
+    dialog.fields["notes"].setText("Changed")
+    dialog.store()
+    item, = window.settings.profiles
+    assert (item.objective, item.notes) == (LONG, "Changed")
+    dialog = RecordDialog(window, True, item)
+    choose(dialog, "Oil")
+    dialog.store()
+    assert window.settings.profiles[0].objective == "40x Oil"
+
+
+def test_same_magnification_offers(window, paths):
+    info = write_camera(paths[0])
+    air = replace(saved(info, "First"), objective="40x Air")
+    oil = replace(saved(info, "Second"), objective="40x Oil", profile_id="oil")
+    window.settings = Settings().put(air).put(oil)
+    assert window.open_path(paths[0])
+    assert [b.text() for b in window.card.buttons] == ["40x Air", "40x Oil"] and window.card.columns == 2
+
+
+def test_export_writes_profiles_as_stored(window, paths, monkeypatch, tmp_path):
+    """Short labels are for display. A shared file holds exactly what the profile holds."""
+    item = replace(saved(write_lens(paths[0])), objective=LONG, collection="  Lab ", notes="As typed ")
+    window.settings = Settings().put(item)
+    target = tmp_path / "shared.json"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_: (str(target), ""))
+    LibraryDialog(window, True).export_file(window.settings.profiles)
+    assert decode(target.read_bytes()).profiles == (item,) == window.settings.profiles

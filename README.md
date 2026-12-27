@@ -262,7 +262,7 @@ and **Presets…** open the same window.
   preset stay without one.
 - **Scale bar presets** holds the looks. A preset without a length suggests one for each image.
   Presets never change the pixel size.
-- **Library → Export selected…** writes profiles with their presets to share. **Export all…**
+- **Library → Export selected…** writes profiles exactly as saved, with their presets, to share. **Export all…**
   includes notes. No local folders or image data are included. **Export this collection…** (or microscope)
   writes everything in the group open on the left.
 - **Library → Import…** first lists what the file holds. Untick new records you do not want. For
