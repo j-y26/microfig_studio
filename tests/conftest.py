@@ -1,5 +1,7 @@
 """Use synthetic images in pytest's temporary workspace only."""
 
+import sys
+
 import numpy as np
 import pytest
 
@@ -36,7 +38,9 @@ def gradient(request):
 def qt():
     """Share one Qt application between font, rendering and desktop tests."""
     from PySide6.QtWidgets import QApplication
-    return QApplication.instance() or QApplication(["test", "-platform", "offscreen"])
+    # Qt's Windows offscreen backend can expose an empty system font database.
+    platform = "windows" if sys.platform == "win32" else "offscreen"
+    return QApplication.instance() or QApplication(["test", "-platform", platform])
 
 
 @pytest.fixture
