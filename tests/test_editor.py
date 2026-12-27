@@ -54,7 +54,7 @@ def test_manual_units_and_suggestion(window, editor, qt):
     assert "Pixel size not set" not in window.status.text()
     assert window.viewer.annotation is editor.annotation
     window.toggle_info()
-    window.bar_tool.click()
+    window.bar_tab.click()
     qt.processEvents()
     assert window.inspector.isVisible() and editor.isVisible()
 
@@ -256,7 +256,7 @@ def test_calibration_units(window, editor):
 def test_one_pixel_size_or_separate_x_and_y(window, editor):
     calibration = window.calibration
     window.calibration_tab.click()
-    assert window.calibration_tab.text() == "Calibration"
+    assert window.heading.text() == "Calibration"
     assert calibration.x_label.text() == "Pixel size" and not calibration.y.isVisible()
     # One size applies to both axes.
     calibration.x.setText("0.2")

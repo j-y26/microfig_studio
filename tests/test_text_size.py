@@ -44,16 +44,16 @@ def test_nothing_is_cut_off(window, qt, tmp_path, percent):
     window.calibration.x.setText("0.5")
     window.text_sizes[percent].trigger()
     window.resize(window.minimumSize())
-    for tab in (window.info_tab, window.calibration_tab, window.bar_tab):
-        tab.click()
+    for tab in window.panels:
+        window.open_tab(tab)
         qt.processEvents()
         assert window.inspector.widget().width() <= window.inspector.viewport().width()
-        assert tab.width() >= tab.sizeHint().width()
+        assert tab.fontMetrics().horizontalAdvance(tab.text()) <= tab.width() - theme.px(3)
     assert window.calibration.units.width() >= window.calibration.units.sizeHint().width()
     row = window.workspace.current.row
     assert window.workspace.rows.visualItemRect(row).height() >= 2 * window.workspace.rows.fontMetrics().lineSpacing()
     # The smallest window still shows a usable canvas between both panels.
-    window.resize(theme.px(54 + 280 + 344) + 240, 800)
+    window.resize(theme.px(54 + 280 + 344 + 82) + 240, 800)
     qt.processEvents()
     assert window.viewer.width() >= 240
 

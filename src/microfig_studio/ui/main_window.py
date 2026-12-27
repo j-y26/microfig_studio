@@ -20,7 +20,7 @@ from .editor import CalibrationEditor, ScaleBarEditor
 from .export import ExportDialog
 from .library import LibraryDialog, RecordDialog
 from .profile_card import ProfileCard
-from .theme import fix, icon, px, set_text_size, stylesheet
+from .theme import RailButton, fix, icon, px, set_text_size, stylesheet
 from .viewer import DEPTHS, Viewer, data_depth, intensity_limits, preview
 from .workspace import Workspace
 
@@ -105,9 +105,6 @@ class MainWindow(QMainWindow):
         fix(self.export_button, 110)
         self.export_button.setEnabled(False)
         top.addWidget(self.export_button)
-        self.restore = button("", "Show image info (I)", self.toggle_info, "panel")
-        self.restore.hide()
-        top.addWidget(self.restore)
         root.addWidget(self.header)
 
         body = QHBoxLayout()
@@ -132,16 +129,15 @@ class MainWindow(QMainWindow):
             tools.addWidget(tool)
         self.pan.setChecked(True)
         self.magnifier.toggled.connect(self.viewer.set_zoom_tool)
-        self.bar_tool = button("", "Edit scale bar (B)", self.edit_bar, "bar")
-        self.bar_tool.setCheckable(True)
-        self.bar_tool.setEnabled(False)
-        tools.addWidget(self.bar_tool)
         tools.addStretch()
         body.addWidget(self.tools)
         body.addWidget(self.workspace)
         body.addWidget(self.viewer, 1)
         self.inspector = self.make_inspector()
         body.addWidget(self.inspector)
+        self.rail = self.make_rail()
+        body.addWidget(self.rail)
+        self.select_tab(self.info_tab)
 
         footer, bottom = strip("footer", 40)
         self.summary, self.status = label(), label("", "warning")
@@ -177,6 +173,7 @@ class MainWindow(QMainWindow):
                 QShortcut(key, self.viewer, activated=action, context=Qt.WidgetShortcut)
             else:
                 QShortcut(key, self, activated=action)
+        self.viewer.setFocus()  # Canvas keys work from the start
 
     def make_view_menu(self):
         """Set-once and occasional choices, out of the way of daily work."""
@@ -222,7 +219,7 @@ class MainWindow(QMainWindow):
         self.calibration.fit_units()
         self.workspace.fit_rows()
         room = self.screen().availableSize()
-        self.setMinimumSize(min(px(54 + 280 + 344) + 240, room.width()), min(px(520), room.height()))
+        self.setMinimumSize(min(px(54 + 280 + 344 + 82) + 240, room.width()), min(px(520), room.height()))
 
     def show_file_name(self):
         path = self.image.info.path
@@ -260,22 +257,24 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(24, 12, 20, 20)
         layout.setSpacing(16)
-        tabs = QHBoxLayout()
-        tabs.setSpacing(2)
-        self.info_tab = button("Info", "Image information", lambda: self.select_tab(self.info_tab))
-        self.calibration_tab = button("Calibration", "Microscope and pixel size", self.edit_calibration)
-        self.bar_tab = button("Scale bar", "Edit scale bar", self.edit_bar)
-        for tab in (self.info_tab, self.calibration_tab, self.bar_tab):
-            tab.setObjectName("tab")
-            tab.setCheckable(True)
-            fix(tab, height=46)
-            tabs.addWidget(tab)
-        self.calibration_tab.setEnabled(False)
-        self.bar_tab.setEnabled(False)
-        self.info_tab.setChecked(True)
-        tabs.addStretch()
-        tabs.addWidget(button("", "Hide image info (I)", self.toggle_info, "panel"))
-        layout.addLayout(tabs)
+        self.heading, self.subtitle = label(role="heading"), label()
+        titles = QVBoxLayout()
+        titles.setSpacing(2)
+        titles.addWidget(self.heading)
+        titles.addWidget(self.subtitle)
+        layout.addLayout(titles)
+        rule = QFrame(objectName="rule")
+        rule.setFixedHeight(1)
+        layout.addWidget(rule)
+        self.empty = QWidget()
+        hint = QVBoxLayout(self.empty)
+        hint.setContentsMargins(0, 0, 0, 0)
+        hint.setSpacing(12)
+        self.empty_text = label()
+        self.empty_text.setWordWrap(True)
+        hint.addWidget(self.empty_text)
+        hint.addWidget(button("Open…", "Open TIFF (Ctrl+O)", self.choose, role="action"))
+        layout.addWidget(self.empty)
         self.calibration = CalibrationEditor()
         self.calibration.hide()
         layout.addWidget(self.calibration)
@@ -294,9 +293,9 @@ class MainWindow(QMainWindow):
         self.editor.calibrate.clicked.connect(self.edit_calibration)
         self.editor.hide()
         layout.addWidget(self.editor)
-        self.name = label("No image open", "heading")
+        self.name = label(role="heading")
         layout.addWidget(self.name)
-        self.kind = label("Open or drop a TIFF to inspect it.")
+        self.kind = label("Single-plane TIFF")
         layout.addWidget(self.kind)
         self.properties = QWidget()
         layout.addWidget(self.properties)
@@ -352,34 +351,69 @@ class MainWindow(QMainWindow):
             toggle.toggled.connect(content.setVisible)
             toggle.toggled.connect(lambda opened, btn=toggle:
                                    btn.setText(btn.text()[:-1] + ("▾" if opened else "▸")))
-        self.properties.hide()
         layout.addStretch()
         return scroll
 
-    def edit_bar(self):
-        if self.image is None:
-            return
+    def make_rail(self):
+        """Name every panel on the right edge, with room for later ones."""
+        rail, layout = strip("rail", 82, vertical=True)
+        layout.setSpacing(6)
+        self.info_tab = RailButton("Info", "File properties and display range", "info")
+        self.calibration_tab = RailButton("Calibrate", "Microscope and pixel size", "calibrate")
+        self.bar_tab = RailButton("Scale bar", "Length and appearance (B)", "bar")
+        self.panels = {
+            self.info_tab: ("Image info", "File properties and display range", "Open an image to see its properties."),
+            self.calibration_tab: ("Calibration", "Microscope and pixel size", "Open an image to set its pixel size."),
+            self.bar_tab: ("Scale bar", "Length and appearance", "Open an image to add a scale bar."),
+        }
+        for tab in self.panels:
+            tab.clicked.connect(lambda checked=False, t=tab: self.press_tab(t))
+            layout.addWidget(tab)
+        layout.addStretch()
+        return rail
+
+    def press_tab(self, tab):
+        """A second click on the open panel hides it."""
+        if tab is self.tab and not self.inspector.isHidden():
+            self.toggle_info()
+        elif tab is self.calibration_tab:
+            self.edit_calibration()
+        else:
+            self.open_tab(tab)
+
+    def open_tab(self, tab):
         if self.focus_mode:
             self.toggle_focus()
-        if self.inspector.isHidden():
-            self.toggle_info()
-        self.select_tab(self.bar_tab)
+        self.inspector.show()
+        self.select_tab(tab)
+
+    def edit_bar(self):
+        self.open_tab(self.bar_tab)
 
     def edit_calibration(self):
-        self.select_tab(self.calibration_tab)
-        self.calibration.x.setFocus()
+        self.open_tab(self.calibration_tab)
+        if self.image is not None:
+            self.calibration.x.setFocus()
 
     def select_tab(self, selected):
         # Navigation never resets measurements, appearance or the live layer.
-        for tab in (self.info_tab, self.calibration_tab, self.bar_tab):
-            tab.setChecked(tab is selected)
-        self.bar_tool.setChecked(selected is self.bar_tab)
-        self.editor.setVisible(selected is self.bar_tab)
-        self.calibration.setVisible(selected is self.calibration_tab)
-        self.name.setVisible(selected is self.info_tab)
-        self.kind.setVisible(selected is self.info_tab)
-        self.properties.setVisible(selected is self.info_tab and self.image is not None)
+        self.tab = selected
+        self.show_open_tab()
+        opened = self.image is not None
+        title, subtitle, empty = self.panels[selected]
+        self.heading.setText(title)
+        self.subtitle.setText(subtitle)
+        self.empty_text.setText(empty)
+        self.empty.setVisible(not opened)
+        self.editor.setVisible(opened and selected is self.bar_tab)
+        self.calibration.setVisible(opened and selected is self.calibration_tab)
+        for item in (self.name, self.kind, self.properties):
+            item.setVisible(opened and selected is self.info_tab)
         self.inspector.verticalScrollBar().setValue(0)
+
+    def show_open_tab(self):
+        for tab in self.panels:
+            tab.setChecked(tab is self.tab and not self.inspector.isHidden())
 
     def update_annotation(self):
         patch, spacing = self.editor.annotation, self.editor.spacing
@@ -387,6 +421,8 @@ class MainWindow(QMainWindow):
         self.viewer.update()
         self.workspace.capture()
         self.show_title()
+        self.calibration_tab.mark("" if self.image is None else "Confirm the pixel size" if self.calibration.pending
+                                  else "" if spacing else "Pixel size needed")
         ready = any(e.patch for e in self.workspace.entries)
         self.export_button.setEnabled(ready and self.job is None)
         self.export_button.setToolTip("Export this image or several" if ready else
@@ -450,16 +486,15 @@ class MainWindow(QMainWindow):
         self.matches = Matches()
         self.viewer.set_frame(QImage())
         self.viewer.update()
-        for item in (*self.controls, self.bar_tool, self.calibration_tab, self.bar_tab, self.export_button):
+        for item in (*self.controls, self.export_button):
             item.setEnabled(False)
         for item in (self.filename, self.name):
             item.setText("")
             item.setToolTip("")
-        self.name.setText("No image open")
-        self.kind.setText("Open or drop a TIFF to inspect it.")
         self.summary.clear()
         self.status.setText("Settings unavailable" if self.settings_error else "")
         self.percent.setText("—")
+        self.calibration_tab.mark("")
         self.select_tab(self.info_tab)
         self.show_title()
 
@@ -470,7 +505,7 @@ class MainWindow(QMainWindow):
     def toggle_info(self):
         if not self.focus_mode:
             self.inspector.setVisible(self.inspector.isHidden())
-            self.restore.setVisible(self.inspector.isHidden())
+            self.show_open_tab()
 
     def toggle_focus(self):
         if not self.focus_mode:
@@ -478,6 +513,7 @@ class MainWindow(QMainWindow):
         self.focus_mode = not self.focus_mode
         self.header.setVisible(not self.focus_mode)
         self.tools.setVisible(not self.focus_mode)
+        self.rail.setVisible(not self.focus_mode)
         self.workspace.setVisible(not self.focus_mode and self.list_tool.isChecked())
         self.inspector.setVisible(not self.focus_mode and self.was_open)
         self.viewer.setFocus()  # Tab leaves focus mode only from the canvas
@@ -518,10 +554,6 @@ class MainWindow(QMainWindow):
             item.setEnabled(True)
         self.viewer.set_frame(frame)
         self.show_file_name()
-        self.kind.setText("Single-plane TIFF")
-        self.bar_tool.setEnabled(True)
-        self.calibration_tab.setEnabled(True)
-        self.bar_tab.setEnabled(True)
         if deep:
             self.limits, self.depth = limits, depth
             self.depth_choice.setCurrentIndex(DEPTHS.index(depth))
@@ -531,7 +563,7 @@ class MainWindow(QMainWindow):
         self.calibration.reset_image(info)
         self.find_matches()
         entry.edits.restore(self.calibration, self.editor)
-        self.properties.setVisible(self.info_tab.isChecked())
+        self.select_tab(self.tab)
         dims = f"{info.width} × {info.height} px"
         channels = "RGB" if info.channels == 3 else "Grayscale"
         self.summary.setText(f"{dims}    ·    {channels}    ·    {info.bits_per_sample}-bit")

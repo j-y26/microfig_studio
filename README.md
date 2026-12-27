@@ -45,15 +45,16 @@ already open. No edits are written to the source.
 | --- | --- |
 | H, then drag | Pan. Middle-button drag works with either tool. |
 | Z, then click | Zoom in. Alt-click zooms out. |
-| B | Open the scale bar inspector |
+| Right edge | **Info**, **Calibrate** and **Scale bar** open their panel. Click the open one again to hide it. An amber dot means the image needs a pixel size or a confirmation. |
+| B | Open the scale bar panel |
 | Ctrl+W | Close the current image |
 | Ctrl+Shift+W | Close all images |
 | Wheel | Zoom around the pointer |
 | Double-click or Ctrl+0 | Fit and follow window size |
 | Ctrl+1 | One source pixel per physical display pixel |
 | **View → Text size** | Make all text and panels smaller or larger, from 90 to 150%. Kept for later sessions. Images and exports do not change. |
-| I | Toggle the right inspector |
-| Tab | Toggle focus mode while the canvas has focus. Navigate fields in the inspector. |
+| I | Show or hide the right panel |
+| Tab | Toggle focus mode while the canvas has focus. Navigate fields in the panel. |
 
 The display range maps stored values to screen brightness: the minimum and
 below show black, the maximum and above show white. It never changes the
@@ -72,14 +73,14 @@ temporarily pause the interface.
 
 ## Edit and export a scale bar
 
-1. Open a TIFF and choose **Calibration** in the right inspector.
+1. Open a TIFF and choose **Calibrate** on the right edge.
 2. A saved profile that matches the file applies itself, together with its scale
    bar preset. Otherwise choose **Use OME** to confirm a detected physical pixel
    size, pick a profile, or enter spacing in nm/px,
    µm/px or mm/px. Switching the unit converts the entry. One value applies
    to both X and Y. Tick **Non-square pixels** only if they differ, then enter
    X and Y separately. The horizontal bar always uses X.
-3. Click **Edit scale bar** or the ruler. Enter a length in nm, µm, mm or cm.
+3. Click **Edit scale bar**, or **Scale bar** on the right edge. Enter a length in nm, µm, mm or cm.
    Switching units converts an explicit length.
    Clear the field to suggest a round length (1, 2 or 5 times a power of ten)
    nearest 17.5% of the field width. Review the actual raster length in µm.
@@ -180,7 +181,7 @@ is shown. Stopping keeps the finished files. Your folder, format and pattern are
 
 ## Calibration evidence
 
-The **Calibration** tab lists the microscope, objective, zoom, image size, field,
+The **Calibration** panel lists the microscope, objective, zoom, image size, field,
 camera and binning of the open image. **More details** holds lens NA and the
 profile's source and notes. A dash means the information is missing. Field width and height
 are computed from the current image dimensions and accepted X/Y spacing.
@@ -209,7 +210,7 @@ created by the audit.
 ### Save a profile once
 
 Open an image, set its verified pixel size, adjust the scale bar, then choose
-**Calibration → Save as profile…**. Enter the microscope and objective if the file
+**Calibrate → Save as profile…**. Enter the microscope and objective if the file
 does not name them, and pick a scale bar preset. **New from current scale bar**
 saves the look on screen, plus the bar length if you typed one. **More** holds
 facility, setup, size source, date and notes. Save one profile for each

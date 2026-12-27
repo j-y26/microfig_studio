@@ -132,11 +132,11 @@ def test_zoom_pan_and_focus(window, paths, qt):
         if not show:
             QTest.keyClick(view, Qt.Key_I)
         QTest.keyClick(view, Qt.Key_Tab)
-        assert not window.tools.isVisible() and not window.inspector.isVisible()
+        assert not any(w.isVisible() for w in (window.tools, window.rail, window.inspector))
         QTest.keyClick(view, Qt.Key_Tab)
         assert window.tools.isVisible() and window.inspector.isVisible() == show
-    window.restore.click()
-    assert window.inspector.isVisible()
+    window.info_tab.click()
+    assert window.inspector.isVisible() and window.info_tab.isChecked()
 
 
 def test_drop_and_rejected_open(window, paths, qt, monkeypatch):

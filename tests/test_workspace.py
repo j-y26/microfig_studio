@@ -168,7 +168,7 @@ def test_close_selects_neighbour_then_empty_canvas(window, series, monkeypatch):
     window.close_current()
     assert not w.entries and w.active == -1 and window.image is None and not asked
     assert window.viewer.frame.isNull() and window.viewer.annotation is None
-    assert not window.export_button.isEnabled() and not window.bar_tab.isEnabled()
+    assert not window.export_button.isEnabled() and not window.empty.isHidden()
     assert not window.fit_button.isEnabled() and window.info_tab.isChecked()
     window.edit_bar()
     window.close_current()

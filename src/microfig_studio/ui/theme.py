@@ -4,9 +4,9 @@ from pathlib import Path
 import re
 
 from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QIcon, QPainter, QPixmap
+from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QToolButton, QWidget
 
 STYLE = """
 QWidget { color: #e9eef3; font-size: 16px; }
@@ -26,8 +26,11 @@ QLabel#muted { color: #a2aebb; }
 #footer QLabel, #footer QPushButton { font-size: 15px; }
 QPushButton#menu::menu-indicator { image: none; width: 0; }
 QLabel#warning { color: #f1be75; }
-QPushButton#tab { padding: 3px; }
-QPushButton#tab:checked { background: transparent; border-radius: 0; color: #73e3cc; border-bottom: 2px solid #73e3cc; }
+#rail { background: #14171c; border-left: 1px solid #30363e; }
+QToolButton { color: #a2aebb; font-size: 14px; border: none; border-left: 3px solid transparent; border-radius: 4px; padding: 4px 0; }
+QToolButton:hover { background: #29313b; color: #e9eef3; }
+QToolButton:focus { background: #29313b; }
+QToolButton:checked { background: #203d3e; color: #73e3cc; border-left-color: #73e3cc; }
 QFrame#card { background: #22272f; border: 1px solid #30363e; border-radius: 8px; }
 #card QPushButton#action { background: #29313b; border-color: #3a434e; }
 #card QPushButton#action:hover { border-color: #73e3cc; }
@@ -119,7 +122,8 @@ _PATHS = {
     "zoom": "M16 10a6.5 6.5 0 1 1-13 0a6.5 6.5 0 1 1 13 0 M14 15L21 22 M7 10H12 M9.5 7.5V12.5",
     "bar": "M2 8V16 M22 8V16 M2 12H22 M7 9V12 M12 7V12 M17 9V12",
     "queue": "M3 4H21V20H3Z M10 4V20 M3 10H10 M3 15H10",
-    "panel": "M2 4H22V20H2Z M15 4V20",
+    "info": "M21 12a9 9 0 1 1-18 0a9 9 0 1 1 18 0 M12 11V16.5 M12 7.5V7.6",
+    "calibrate": "M18.5 12a6.5 6.5 0 1 1-13 0a6.5 6.5 0 1 1 13 0 M12 2V8 M12 16V22 M2 12H8 M16 12H22",
     # Scale bar anchors: an image frame with a short bar in one corner.
     "top-left": "M3 5H21V19H3Z M6 8.5H11",
     "top-right": "M3 5H21V19H3Z M13 8.5H18",
@@ -140,3 +144,35 @@ def icon(name: str) -> QIcon:
             QSvgRenderer(svg.encode()).render(painter)
         result.addPixmap(pixmap, QIcon.Normal, state)
     return result
+
+
+class RailButton(QToolButton):
+    """An icon above its name. An amber dot says that something needs attention."""
+
+    def __init__(self, text, tip, symbol):
+        super().__init__()
+        self.setText(text)
+        self.tip = tip
+        self.setIcon(icon(symbol))
+        self.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
+        self.setCheckable(True)
+        fix(self, 66, 62, icon=24)
+        self.alert = ""
+        self.mark("")
+
+    def mark(self, alert):
+        """Show the dot with its reason, or clear it with an empty text."""
+        self.alert = alert
+        self.setToolTip(f"{self.tip}\n{alert}" if alert else self.tip)
+        self.setAccessibleName(f"{self.text()}. {alert or self.tip}")
+        self.update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self.alert:
+            with QPainter(self) as painter:
+                painter.setRenderHint(QPainter.Antialiasing)
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(QColor("#f1be75"))
+                size = px(9)
+                painter.drawEllipse(self.width() - size - px(9), px(7), size, size)
