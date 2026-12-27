@@ -21,8 +21,8 @@ CORNERS = ("top-left", "top-right", "bottom-left", "bottom-right")
 SIDES = ("above", "below")
 # Style dimensions that follow the size unit.
 LENGTHS = ("thickness", "margin_x", "margin_y", "font_size", "gap", "padding")
-# Typefaces that journals accept, closest to Helvetica first.
-HELVETICA_LIKE = ("Helvetica", "Helvetica Neue", "Arial", "Liberation Sans", "Nimbus Sans")
+# Substitutes for a missing typeface, closest to Arial first. Liberation Sans has the same widths.
+ARIAL_LIKE = ("Arial", "Liberation Sans", "Helvetica", "Helvetica Neue", "Nimbus Sans")
 
 
 @dataclass(frozen=True)
@@ -40,7 +40,7 @@ class Style:
     color: RGBA = (255, 255, 255, 255)
     label: bool = False
     font_size: float = 4.5
-    font_family: str = "Helvetica"
+    font_family: str = "Arial"
     bold: bool = False
     gap: float = 0.7
     background: RGBA | None = None
@@ -94,9 +94,9 @@ def installed_fonts() -> set[str]:
 
 
 def font_for(family: str) -> str:
-    """The family itself when installed, otherwise the closest one to Helvetica that is."""
+    """The family itself when installed, otherwise the closest one to Arial that is."""
     installed = installed_fonts()
-    found = next((f for f in (family, *HELVETICA_LIKE) if font_key(f) in installed), None)
+    found = next((f for f in (family, *ARIAL_LIKE) if font_key(f) in installed), None)
     if found:
         return found
     font = QFont(family)

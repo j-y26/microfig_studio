@@ -92,7 +92,8 @@ temporarily pause the interface.
      or 2048 pixels when the images are shown equally wide. Whole source pixels
      are drawn, so the height is exact to half a pixel. **px** is an exact count
      instead, and looks thicker on smaller images. Switching converts the values.
-   - The default typeface is Helvetica. If a typeface is not installed, the inspector names
+   - The default typeface is Arial. The menu lists the installed fonts common in
+     scientific figures. If a typeface is not installed, the inspector names
      the substitute. Its name stays in the preset for computers that have it.
    - Looks saved in points by earlier versions are converted to % and render the same.
 5. Toggle **Show scale bar** to compare with the original. A hidden or invalid
@@ -345,7 +346,7 @@ tiff, png = export(image, annotation, "exports/sample_scaled_50um.tif", overlay=
   The bar keeps its corner margin. A label is centred over the bar, moving
   inward when it is wider. Labels sit at the same height for every
   unit. `label_side="below"` puts the label under the bar. Glyphs vary slightly when
-  Helvetica is replaced. `font_for("Helvetica")` returns the typeface in use.
+  Arial is replaced. `font_for("Arial")` returns the typeface in use.
 - Sizes are percentages of the image width. The defaults are a 1% bar and 4.5% text.
   Use `Style(sizing="px")` for source pixels.
   Thickness, margins, padding, gap and font size share this unit.

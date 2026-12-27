@@ -29,9 +29,9 @@ def suggested_length(field_um: float) -> float:
 # Decimals and keyboard step for each size unit.
 PRECISION = {"%": (4, 0.1), "px": (2, 1)}
 WHITE, BLACK, BACKGROUND = (255, 255, 255, 255), (0, 0, 0, 255), (0, 0, 0, 160)
-# Common sans-serif typefaces. Only the first is offered without being installed.
-FONTS = ("Helvetica", "Arial", "Helvetica Neue", "Liberation Sans", "Nimbus Sans", "DejaVu Sans", "Noto Sans",
-         "Segoe UI", "Calibri", "Verdana", "Roboto", "Open Sans", "Inter")
+# Typefaces common in scientific figures. Only the first is offered without being installed.
+FONTS = ("Arial", "Helvetica", "Helvetica Neue", "Myriad Pro", "Calibri", "Verdana", "Times New Roman",
+         "Liberation Sans", "Nimbus Sans", "DejaVu Sans")
 
 
 def choices(items):

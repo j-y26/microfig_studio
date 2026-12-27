@@ -13,6 +13,7 @@ from microfig_studio.image_io import load_image
 from microfig_studio.naming import output_name
 from microfig_studio.profiles import Preset, Settings, decode, encode
 from microfig_studio.rendering import CORNERS, LENGTHS, Style, font_for, render
+from microfig_studio.ui import editor as editor_module
 from test_matching import saved, write_tag
 
 
@@ -37,7 +38,7 @@ def ink(patch):
 def test_default_look():
     style = Style()
     assert (style.sizing, style.thickness, style.font_size, style.label) == ("%", 1, 4.5, False)
-    assert (style.font_family, style.label_side) == ("Helvetica", "above")
+    assert (style.font_family, style.label_side) == ("Arial", "above")
 
 
 def test_bar_is_equally_high_at_any_pixel_count(tmp_path):
@@ -85,7 +86,7 @@ def old_file(**style):
 @pytest.mark.parametrize("panel, points", [(50, 1), (85, 1.5), (30, 0.75)])
 def test_pt_look_converts(window, tmp_path, panel, points):
     style = decode(old_file(panel_mm=panel, thickness=points, label=True).encode()).presets[0].style
-    assert style.sizing == "%" and style.font_family == "Helvetica" and not hasattr(style, "panel_mm")
+    assert style.sizing == "%" and style.font_family == "Arial" and not hasattr(style, "panel_mm")
     for width in (512, 1024, 2304):
         scale = width * 25.4 / (72 * panel)
         for key, value in (("thickness", points), ("margin_x", 3), ("font_size", 7), ("gap", 1)):
@@ -132,11 +133,18 @@ def test_label_position(qt, tmp_path, corner):
 
 @pytest.mark.parametrize("installed, wanted, used", [
     ({"Helvetica", "Arial"}, "Helvetica", "Helvetica"), ({"Arial", "Liberation Sans"}, "Helvetica", "Arial"),
-    ({"Nimbus Sans [urw]"}, "Helvetica", "Nimbus Sans"), ({"Helvetica Neue", "Arial"}, "Calibri", "Helvetica Neue"),
-    ({"arial"}, "Arial", "Arial")])
+    ({"Nimbus Sans [urw]"}, "Arial", "Nimbus Sans"), ({"Helvetica Neue", "Arial"}, "Calibri", "Arial"),
+    ({"Helvetica", "Liberation Sans"}, "Arial", "Liberation Sans"), ({"arial"}, "Arial", "Arial")])
 def test_default_font(qt, monkeypatch, installed, wanted, used):
     monkeypatch.setattr(rendering, "installed_fonts", lambda: {rendering.font_key(f) for f in installed})
     assert font_for(wanted) == used
+
+
+def test_typeface_menu_offers_installed_fonts_and_the_default(qt, monkeypatch):
+    monkeypatch.setattr(editor_module, "installed_fonts", lambda: {"calibri", "times new roman", "comic sans ms"})
+    editor = editor_module.ScaleBarEditor()
+    family = editor.family
+    assert [family.itemText(i) for i in range(family.count())] == ["Arial", "Calibri", "Times New Roman"]
 
 
 def test_missing_preset_font_is_named(window, tmp_path):
