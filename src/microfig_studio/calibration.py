@@ -121,7 +121,7 @@ class Fingerprint:
 class CalibrationProfile:
     """A fixed, independently verified acquisition setup. Zoom is descriptive."""
 
-    name: str  # Optional label, shown after what the other fields say
+    name: str  # Chosen by the user. Empty means the default, made from the other fields
     configuration: str
     spacing: Spacing
     source: str
@@ -134,6 +134,7 @@ class CalibrationProfile:
     notes: str = ""
     fingerprint: Fingerprint | None = None
     preset_id: str = ""  # Default appearance, never part of the calibration itself
+    short_name: str = ""  # Stands for the microscope in default names
     profile_id: str = field(default_factory=lambda: str(uuid4()))
 
     def __post_init__(self):

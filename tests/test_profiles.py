@@ -10,7 +10,7 @@ import tifffile as tif
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 from microfig_studio.calibration import CalibrationProfile, Spacing
-from microfig_studio.profiles import Preset, Settings, decode, encode, library_path, load, own_label, save
+from microfig_studio.profiles import Preset, Settings, decode, default_name, encode, library_path, load, save
 from microfig_studio.rendering import Style
 from microfig_studio.ui.library import ImportDialog, LibraryDialog, RecordDialog
 from microfig_studio.ui.main_window import MainWindow
@@ -276,40 +276,63 @@ def titles(*items):
 
 def test_titles():
     big = (2048, 2048)
-    assert titles(setup()) == ["40x Oil"]
-    assert titles(setup(), setup(big)) == ["40x Oil · 1024 × 1024", "40x Oil · 2048 × 2048"]
-    assert titles(setup(zoom=1.0), setup(zoom=2.0)) == ["40x Oil · zoom 1", "40x Oil · zoom 2"]
-    assert titles(setup(), setup(big, instrument="Other"), setup(big, objective="40x Air")) == ["40x Oil", "40x Oil", "40x Air"]
-    assert titles(setup(name="FLIM"), setup(None)) == ["40x Oil · 1024 × 1024 · FLIM", "40x Oil · any size"]
+    assert titles(setup()) == ["Scope · 40x Oil · 1024 × 1024"]
+    assert titles(setup(big, short_name="S8"), setup(None)) == ["S8 · 40x Oil · 2048 × 2048", "Scope · 40x Oil"]
+    # Zoom appears only where the names would be the same without it.
+    assert titles(setup(zoom=1.0), setup(zoom=2.0), setup(big, zoom=2.0)) == [
+        "Scope · 40x Oil · zoom 1 · 1024 × 1024", "Scope · 40x Oil · zoom 2 · 1024 × 1024", "Scope · 40x Oil · 2048 × 2048"]
+    assert titles(setup(name="FLIM", zoom=1.0), setup(zoom=2.0)) == ["FLIM", "Scope · 40x Oil · 1024 × 1024"]
+    assert titles(setup(objective="")) == ["Scope · 1024 × 1024"]
+    assert titles(setup(None, objective="", instrument="")) == ["Unnamed profile"]
 
 
-def test_title_without_objective():
-    assert titles(setup(objective="", name="Basement")) == ["Basement"]
-    assert titles(setup(objective="")) == ["1024 × 1024"]
-    assert titles(setup(None, objective="")) == ["No objective"]
-
-
-def test_older_names():
+def test_labels_become_names():
+    """Earlier versions showed a label after the objective, and stored suggested names that repeat the fields."""
     old = [setup(name="Scope · 40x · 1024×1024"), setup((512, 512), 2.1, name="Scope · 40x · zoom 2.10 · 512×512"),
-           setup(name="Basement"), setup(name="Scope · 40x · 1024×1024 (2)")]
-    assert [own_label(p) for p in old] == ["", "", "Basement", "Scope · 40x · 1024×1024 (2)"]
-    settings = decode(encode(Settings(profiles=tuple(old)), portable=True))
-    assert settings.profiles == tuple(old)
-    # A renamed microscope must not turn a suggested name into a label.
-    assert [own_label(p) for p in settings.move(old[:1], instrument="New").profiles[-1:]] == [""]
+           setup(name="FLIM"), setup(zoom=1.0, name="FLIM"), setup(name="Scope · 40x Oil · 1024×1024")]
+    data = json.loads(encode(Settings(presets=(Preset("Look", Style()),)), portable=True))
+    for item in old:
+        row = json.loads(encode(Settings(profiles=(item,)), portable=True))["profiles"][0]
+        del row["short_name"]
+        data["profiles"].append(row)
+    settings = decode(json.dumps(data).encode())
+    assert [p.name for p in settings.profiles] == [
+        "", "", "Scope · 40x Oil · 1024 × 1024 · FLIM", "Scope · 40x Oil · zoom 1 · 1024 × 1024 · FLIM",
+        "Scope · 40x Oil · 1024 × 1024 (2)"]
+    assert decode(encode(settings, portable=True)) == settings
 
 
 def test_same_setup_twice():
-    first = setup(name="Scope · 40x · 1024×1024")
-    settings = Settings().put(first)
-    with pytest.raises(ValueError, match="You already have 40x Oil at 1024 × 1024. Change the size or zoom, or add a label."):
+    settings = Settings().put(setup())
+    with pytest.raises(ValueError, match="You already have Scope · 40x Oil · 1024 × 1024. Change the size or zoom, or type"):
         settings.put(setup())
     settings = settings.put(setup(name="FLIM")).put(setup((512, 512)))
     assert len(settings.profiles) == 3
+    with pytest.raises(ValueError, match="has that name"):
+        settings.put(setup((256, 256), name="flim"))
+    settings.put(setup(name="FLIM", instrument="Other"))
     # An import numbers a clash instead, and recognises it the next time.
     other = Settings().put(replace(setup(), spacing=Spacing(0.3, 0.3)))
     merged = settings.merge(other)
-    assert own_label(merged.profiles[-1]) == "(2)" and merged.merge(other) == merged
+    assert merged.profiles[-1].name == default_name(setup()) + " (2)" and merged.merge(other) == merged
+
+
+def test_short_name_belongs_to_the_microscope():
+    def shorts(settings):
+        return [p.short_name for p in settings.profiles]
+
+    settings = Settings().put(setup()).put(setup(collection="Elsewhere")).put(setup((512, 512), short_name="S"))
+    assert shorts(settings) == ["S", "", "S"]
+    assert settings.short_name(" lab", "SCOPE ") == "S" and settings.short_name("Lab", "New") is None
+    # It stays with a renamed microscope, but not with a profile that belongs to another one.
+    first, _, last = settings.profiles
+    assert shorts(settings.move((first, last), renamed=True, instrument="New")) == ["", "S", "S"]
+    assert shorts(settings.move((first,), instrument="New")) == ["", "S", ""]
+    assert shorts(settings.move((settings.profiles[1],), collection="Lab")) == ["S", "S", "S"]
+    # An import follows the name in use here, and is still recognised the next time.
+    other = Settings().put(setup((256, 256), short_name="Theirs")).put(setup(instrument="New", short_name="N"))
+    merged = settings.merge(other)
+    assert shorts(merged) == ["S", "", "S", "S", "N"] and merged.merge(other) == merged
 
 
 def test_preset_fits():

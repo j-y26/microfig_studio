@@ -24,9 +24,10 @@ from ..matching import (
     suggest_lens,
 )
 from ..online import INDEX, Source, parse_index
-from ..profiles import Preset, Settings, decode, encode, library_path, own_label
+from ..profiles import Preset, Settings, decode, encode, library_path
 from ..rendering import LENGTHS, format_length
 from .editor import field, number
+from .preset_editor import PresetDialog, current_preset
 from .profile_card import ElidedLabel, preset_text
 from .theme import drop_down, fix, px, stylesheet
 
@@ -97,14 +98,6 @@ def size_text(spacing):
     return text + (" µm/px" if spacing.y else " µm/px in X, Y unknown")
 
 
-def current_preset(window, name, key=None):
-    """The look on screen. Keep the bar length only when the user typed one."""
-    editor = window.editor
-    text = editor.length.text().strip()
-    return Preset(name, editor.style_settings(), number(text, "length") if text else None,
-                  editor.unit, key or str(uuid4()))
-
-
 def same_look(a, b):
     """Compare what two presets draw. The controls round sizes to four decimals."""
     def rounded(style):
@@ -113,7 +106,7 @@ def same_look(a, b):
 
 
 class RecordDialog(QDialog):
-    """Save a setup or look, or edit a saved record.
+    """Save the look on screen as a preset, or describe a setup and edit it later.
 
     A new profile describes the open image, another TIFF given as info, or with
     typed=True whatever the user enters. With base it starts from another profile,
@@ -139,17 +132,14 @@ class RecordDialog(QDialog):
         form = QFormLayout()
         form.setVerticalSpacing(10)
         layout.addLayout(form)
-        self.name = QLineEdit(existing.name if existing else "")
-        if not microscope:
-            form.addRow("Name", self.name)
-        self.current = QCheckBox("Replace pixel size with the open image's" if microscope
-                                 else "Replace look with the current one")
-        self.current.setChecked(not microscope and existing is None)
+        self.key = existing.profile_id if existing else str(uuid4())
+        self.name = field("" if microscope else "Such as White 20 µm")
+        self.current = QCheckBox("Replace pixel size with the open image's")
         self.fields, self.picks = {}, {}
         if microscope:
             self.add_setup(form, layout)
-        elif existing:
-            form.addRow(self.current)
+        else:
+            form.addRow("Name", self.name)
         self.summary = QLabel(objectName="muted")
         self.summary.setWordWrap(True)
         layout.addWidget(self.summary)
@@ -196,7 +186,8 @@ class RecordDialog(QDialog):
         more.setVerticalSpacing(10)
         for key, title, hint in (
                 ("collection", "Collection", "Optional, such as a lab or imaging center"),
-                ("instrument", "Microscope", "Such as Stellaris 8"), ("objective", "Objective", "Such as 40x"),
+                ("instrument", "Microscope", "Such as Stellaris 8"),
+                ("short_name", "Short name", "Optional, for profile names"), ("objective", "Objective", "Such as 40x"),
                 ("zoom", "Scan zoom", "Optional"),
                 ("configuration", "Setup", "Binning, adapter, scan mode"),
                 ("source", "Size source", "How the pixel size was verified"),
@@ -213,7 +204,7 @@ class RecordDialog(QDialog):
                 edit.setText(str(values[key]))
                 edit.setCursorPosition(0)
             self.fields[key] = edit
-            (form if key in ("collection", "instrument", "zoom") else more).addRow(title, widget)
+            (form if key in ("collection", "instrument", "short_name", "zoom") else more).addRow(title, widget)
         self.size = field("In µm/px, such as 0.1625")
         used = {p.reference_size for p in settings.profiles if p.reference_size} | {(n, n) for n in (512, 1024, 2048)}
         self.sizes = Pick("Optional, such as 2048 × 2048", map(pixels, used),
@@ -254,9 +245,25 @@ class RecordDialog(QDialog):
         self.suggest_preset()
         self.preset.setToolTip("Applied together with this profile")
         form.addRow("Scale bar preset", self.preset)
-        self.name = field("Optional, such as FLIM")
-        self.name.setText(own_label(existing or self.base) if existing or self.base else "")
-        form.addRow("Label", self.name)
+        self.fields["short_name"].setToolTip("Used for every profile of this microscope in this collection")
+        for key in ("collection", "instrument"):
+            self.fields[key].textChanged.connect(self.follow_short_name)
+        self.follow_short_name()
+        self.name.setToolTip("Follows the fields above until you type a name. Clear it to return to the default.")
+        form.addRow("Name", self.name)
+        self.named = False  # Whether the user typed a name
+        if existing and existing.name:
+            self.name.setText(existing.name)
+            self.name.setCursorPosition(0)
+            self.named = True
+        self.follow_name()
+        self.name.textChanged.connect(self.name_changed)
+        self.name.editingFinished.connect(self.follow_name)
+        for edit in (*(self.fields[k] for k in ("collection", "instrument", "short_name", "objective", "zoom")),
+                     self.dimensions):
+            edit.textChanged.connect(self.follow_name)
+        self.immersion.currentIndexChanged.connect(self.follow_name)
+        self.current.toggled.connect(self.follow_name)
         if existing and window.image is not None:
             more.addRow(self.current)
         disclosure = QPushButton("More ▸", objectName="disclosure")
@@ -269,6 +276,45 @@ class RecordDialog(QDialog):
         layout.addWidget(disclosure)
         layout.addWidget(extra)
 
+    def follow_short_name(self, *_):
+        """Show the short name in use for the chosen microscope, until the user types one."""
+        edit = self.fields["short_name"]
+        if not edit.isModified():
+            edit.setText(self.window.settings.short_name(
+                self.fields["collection"].text(), self.fields["instrument"].text()) or "")
+
+    def default_name(self):
+        """What the profile is called without a name of its own."""
+        try:
+            zoom = self.zoom()
+        except ValueError:
+            zoom = None
+        try:
+            if self.from_image or self.current.isChecked():
+                info = self.window.image.info
+                size = info.width, info.height
+            elif self.existing and self.existing.fingerprint:
+                size = self.existing.reference_size
+            else:
+                size = self.image_size()
+        except ValueError:
+            size = None  # Not finished yet
+        values = {k: self.fields[k].text().strip() for k in ("collection", "instrument", "short_name")}
+        return self.window.settings.title(CalibrationProfile(
+            "", "", Spacing(1, 1), "Draft", size, objective=self.objective(), zoom=zoom, profile_id=self.key, **values))
+
+    def follow_name(self, *_):
+        """Keep the default name up to date while the user has not typed one."""
+        default = self.default_name()
+        self.name.setPlaceholderText(default)
+        if not self.named:
+            self.name.setText(default)
+            self.name.setCursorPosition(0)
+            self.named = False
+
+    def name_changed(self, text):
+        self.named = text.strip() not in ("", self.default_name())
+
     def suggest_preset(self, *_):
         """Reuse a preset: the one that looks like the bar on screen, or the usual one for this setup."""
         if self.picked:
@@ -277,7 +323,7 @@ class RecordDialog(QDialog):
         found = None
         if self.from_image:
             try:
-                shown = current_preset(self.window, "")
+                shown = current_preset(self.window.editor, "")
                 found = next((p for p in settings.presets if same_look(p, shown)), None)
             except ValueError:
                 pass  # The length on screen is not a number yet
@@ -391,7 +437,7 @@ class RecordDialog(QDialog):
     def describe(self, *_):
         self.warning.hide()
         if not self.microscope:
-            self.summary.setText("Includes the look and any bar length you typed.")
+            self.summary.setText("Saves the current look, and the bar length if you typed one.")
             return
         self.size.setEnabled(not self.current.isChecked())
         self.sizes.setEnabled(not self.current.isChecked())
@@ -417,10 +463,9 @@ class RecordDialog(QDialog):
         window, settings = self.window, self.window.settings
         try:
             name = self.name.text().strip()
-            if not (name or self.microscope):
-                raise ValueError("Enter a name.")
-            key = self.existing.profile_id if self.existing else str(uuid4())
             if self.microscope:
+                self.name_changed(name)
+                name = name if self.named else ""
                 values = {k: edit.text().strip() for k, edit in self.fields.items()}
                 values.update({k: pick.value() for k, pick in self.picks.items()}, objective=self.objective())
                 values["zoom"] = self.zoom()
@@ -431,16 +476,17 @@ class RecordDialog(QDialog):
                 preset_id = self.preset.currentData()
                 if preset_id == NEW:
                     # One look suits every scan size, so its name leaves the size out.
-                    look = " · ".join(filter(None, (values["instrument"], lens_label(values["objective"])))) or "Scale bar"
-                    preset = settings.unique(current_preset(window, look))
+                    look = " · ".join(filter(None, (
+                        values["short_name"] or values["instrument"], lens_label(values["objective"])))) or "Scale bar"
+                    preset = settings.unique(current_preset(window.editor, look))
                     settings, preset_id = settings.put(preset), preset.profile_id
                 item = CalibrationProfile(name=name, spacing=spacing, reference_size=reference,
                                           fingerprint=evidence, preset_id=preset_id,
-                                          profile_id=key, **values)
-            elif self.current.isChecked():
-                item = current_preset(window, name, key)
+                                          profile_id=self.key, **values)
             else:
-                item = replace(self.existing, name=name)
+                if not name:
+                    raise ValueError("Enter a name.")
+                item = current_preset(window.editor, name, self.key)
             settings = settings.put(item)
         except ValueError as error:
             QMessageBox.warning(self, "Cannot save", str(error))
@@ -515,11 +561,8 @@ def describe_change(settings, other, change):
         ours, theirs = settings.preset(mine), other.preset(item)
         if mine.preset_id != item.preset_id:
             parts.append(f"preset {ours.name if ours else 'none'} → {theirs.name if theirs else 'none'}")
-    if isinstance(item, Preset):
-        if mine.name != item.name:
-            parts.append(f"name {mine.name} → {item.name}")
-    elif own_label(mine) != own_label(item):
-        parts.append(f"label {own_label(mine) or 'none'} → {own_label(item) or 'none'}")
+    if mine.name != item.name:
+        parts.append(f"name {mine.name or 'default'} → {item.name or 'default'}")
     return ", ".join(parts)
 
 
@@ -790,7 +833,7 @@ class Row(QTreeWidgetItem):
 class LibraryDialog(QDialog):
     """Collection → Microscope → Profile on the left, records in the middle, details on the right."""
 
-    # Titles and widths. The name takes the remaining space.
+    # Titles and widths. The name takes the remaining space, and the microscope fits its longest name.
     COLUMNS = {"profiles": (("Profile", 0), ("Microscope", 122), ("Zoom", 66),
                             ("Image size", 108), ("µm/px", 78)),
                "presets": (("Name", 0), ("Length", 90), ("Position", 120), ("Label", 80), ("Used by", 84))}
@@ -802,7 +845,7 @@ class LibraryDialog(QDialog):
         self.group = ALL
         self.setWindowTitle("Profiles and presets")
         room = self.screen().availableSize()
-        self.resize(min(px(1280), room.width()), min(px(680), room.height()))
+        self.resize(min(px(1440), room.width()), min(px(680), room.height()))
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 18, 20, 16)
         layout.setSpacing(12)
@@ -859,8 +902,11 @@ class LibraryDialog(QDialog):
         self.table = QTreeWidget()
         self.table.setRootIsDecorated(False)
         self.table.setUniformRowHeights(True)
+        self.table.setTextElideMode(Qt.ElideMiddle)  # The end of a name holds the objective and image size
         self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.table.header().setSectionsMovable(False)
+        self.dragged = self.fitting = False  # Whether the user chose the width of the microscope column
+        self.table.header().sectionResized.connect(self.column_resized)
         self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.table.itemSelectionChanged.connect(self.select_record)
         self.table.itemDoubleClicked.connect(self.activate)
@@ -964,6 +1010,7 @@ class LibraryDialog(QDialog):
         self.export_group.setVisible(microscope)
         self.move_button.setVisible(microscope)
         columns = self.COLUMNS[self.kind]
+        self.fitting, self.dragged = True, False
         self.table.setSortingEnabled(False)
         self.table.clear()
         self.table.setColumnCount(len(columns))
@@ -974,6 +1021,7 @@ class LibraryDialog(QDialog):
             header.setSectionResizeMode(column, QHeaderView.Interactive if width else QHeaderView.Stretch)
             if width:
                 header.resizeSection(column, px(width))
+        self.fitting = False
         # No arrow until a column is clicked: microscopes in order, low magnification first.
         header.setSortIndicator(-1, Qt.AscendingOrder)
         self.table.setSortingEnabled(True)
@@ -997,7 +1045,7 @@ class LibraryDialog(QDialog):
         for item in getattr(settings, self.kind):
             terms = [item.name if not self.microscope else settings.title(item)]
             if self.microscope:
-                terms += [item.name, item.collection, item.instrument, item.objective, item.configuration,
+                terms += [item.collection, item.instrument, item.short_name, item.objective, item.configuration,
                           item.source, item.notes, format_length(item.spacing.x), pixels(item.reference_size, tight=True)]
             if query in " ".join(terms).casefold():
                 result.append(item)
@@ -1045,14 +1093,39 @@ class LibraryDialog(QDialog):
         self.select_record()
 
     def fit_columns(self):
-        """Leave out what says nothing here, so names stay readable."""
-        if self.microscope:
-            self.table.setColumnHidden(1, len(self.group) == 3)
-            self.table.setColumnHidden(2, not any(p.zoom for p in self.items))
-            self.table.setColumnHidden(3, self.width() < px(1060))
+        """Leave out what says nothing here, and fit the microscope names beside the profile names."""
+        if not self.microscope or self.fitting:
+            return
+        table, header = self.table, self.table.header()
+        self.fitting = True
+        table.setColumnHidden(1, len(self.group) == 3)
+        table.setColumnHidden(2, not any(p.zoom for p in self.items))
+
+        def longest(column):
+            texts = [table.headerItem().text(column), *(row.text(column) for _, row in self.rows)]
+            return max(map(table.fontMetrics().horizontalAdvance, texts)) + px(24)
+
+        room = table.viewport().width() - header.sectionSize(4) - header.sectionSize(2)  # A hidden column has no width
+        name, scope = max(px(140), longest(0)), 0 if len(self.group) == 3 else longest(1)
+        size = px(self.COLUMNS["profiles"][3][1])
+        # The image size goes first when space is short. Default names and the details show it too.
+        table.setColumnHidden(3, name + scope + size > room)
+        room -= header.sectionSize(3)
+        if scope and not self.dragged:
+            header.resizeSection(1, max(px(100), min(scope, room - min(name, room * 11 // 20))))
+        self.fitting = False
+
+    def column_resized(self, column, *_):
+        if column == 1 and not self.fitting:
+            self.dragged = True
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self.layout().activate()  # The table has its new width only then
+        self.fit_columns()
+
+    def showEvent(self, event):
+        super().showEvent(event)
         self.fit_columns()
 
     def show_groups(self, found):
@@ -1106,9 +1179,11 @@ class LibraryDialog(QDialog):
     def add_row(self, item):
         if self.microscope:
             title = self.window.settings.title(item)
-            power = re.match(r"([\d.]+)x", title)
+            # Numbers sort by value, so 4x comes before 10x.
+            natural = tuple(float(part) if i % 2 else part for i, part in
+                            enumerate(re.split(r"(\d+(?:\.\d+)?)", title.casefold())))
             size = item.reference_size
-            cells = [(title, (float(power[1]) if power else 0, title.casefold())),
+            cells = [(title, natural),
                      (item.instrument or "—", item.instrument.casefold()),
                      (f"{item.zoom:g}" if item.zoom else "—", item.zoom or 0),
                      (pixels(size, tight=True) or "Any", size[0] * size[1] if size else 0),
@@ -1214,7 +1289,7 @@ class LibraryDialog(QDialog):
                 ("Preset", preset and preset_text(preset).removeprefix("Preset · ")),
                 ("Recognises", "Matching images" if item.fingerprint else "Nothing, choose by hand"),
                 ("Source", item.source)]
-                + [(name, value) for name, value in (("Setup", item.configuration), ("Verified", item.verified_on),
+                + [(name, value) for name, value in (("Short name", item.short_name), ("Setup", item.configuration), ("Verified", item.verified_on),
                                                      ("Notes", item.notes)) if value])
             differs = [] if resized or not image else contradictions(item, image.info)
             if resized:
@@ -1267,15 +1342,16 @@ class LibraryDialog(QDialog):
         self.create(info=info)
 
     def edit(self):
-        if RecordDialog(self.window, self.microscope, self.item).exec():
-            self.reload()
+        dialog = RecordDialog(self.window, True, self.item) if self.microscope else PresetDialog(self.window, self.item)
+        if dialog.exec():
+            self.reload(dialog.item)
 
     def duplicate(self):
         if self.microscope:
             self.created(RecordDialog(self.window, True, base=self.item))
             return
         copy = replace(self.item, profile_id=str(uuid4()), name=self.item.name + " copy")
-        self.created(RecordDialog(self.window, False, copy))
+        self.created(PresetDialog(self.window, copy))
 
     def confirm(self, title, text, details, verb):
         box = QMessageBox(QMessageBox.Question, title, text, QMessageBox.Cancel, self)
@@ -1341,7 +1417,7 @@ class LibraryDialog(QDialog):
             return
         # The search may hide some members, so rename all of them.
         members = [p for p in settings.profiles if self.in_group(p)]
-        if self.store(settings.move(members, **{"instrument" if microscope else "collection": name})):
+        if self.store(settings.move(members, renamed=True, **{"instrument" if microscope else "collection": name})):
             self.group = key
             self.reload()
 

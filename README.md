@@ -221,9 +221,11 @@ bar** saves the look on screen instead, plus the bar length if you typed one. Th
 screen stays as it is. **Collection** is any group of profiles, such as a lab or imaging center.
 **More** holds setup, size source, date and notes.
 
-Profiles name themselves: **40x Oil**, with the zoom or image size added only when the same
-microscope and objective have several. **Label** is optional, for anything else that tells
-two setups apart, such as FLIM.
+Profiles name themselves after the microscope, objective and image size, such as
+**Stellaris 8 · 40x Oil · 2048 × 2048**. The zoom is added only when two names would otherwise
+be the same. Type anything else under **Name** to replace it, or clear it to return to the
+default. **Short name** stands for a long microscope name in the default, such as **A1R**, and
+applies to every profile of that microscope in the same collection.
 
 Save one profile for each image size and zoom you use. **Duplicate…** a profile and change
 either one, and the pixel size follows, assuming the same field was scanned. It is marked
@@ -274,7 +276,9 @@ and **Presets…** open the same window.
   preset stay without one.
 - **Scale bar presets** holds the looks. A preset without a length suggests one for each image.
   A fixed length wider than half of an image becomes Auto there, and the app says so. A length you type yourself stays.
-  Presets never change the pixel size.
+  Presets never change the pixel size. **+ New** saves the scale bar on screen under a name.
+  **Edit…** changes the name, length and look beside a preview on a plain sample image. Images
+  already open keep their look until you apply the preset again.
 - **Library → Export selected…** writes profiles exactly as saved, with their presets, to share. **Export all…**
   includes notes. No local folders or image data are included. **Export this collection…** (or microscope)
   writes everything in the group open on the left.
@@ -283,8 +287,8 @@ and **Presets…** open the same window.
   imported** or **Keep both**. Identical records are skipped, so importing a file twice adds
   nothing. Linked presets come along with their profiles.
 
-Files from earlier versions still open. Their facilities become collections, and archived records
-return to the list. Earlier versions cannot read a library saved by this one.
+Files from earlier versions still open. Their facilities become collections, archived records
+return to the list, and a profile label is added to the end of the default name. Earlier versions cannot read a library saved by this one.
 
 ### Get profiles online
 

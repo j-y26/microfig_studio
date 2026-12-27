@@ -50,7 +50,7 @@ def test_import_into_an_empty_library_without_an_image(window, tmp_path, monkeyp
     browser = LibraryDialog(window, True)
     assert not browser.empty.isHidden() and not browser.empty_import.isHidden()
     browser.empty_import.click()
-    assert names(browser) == ["10x · Mid"] and browser.empty.isHidden() and not browser.table.isHidden()
+    assert names(browser) == ["Mid"] and browser.empty.isHidden() and not browser.table.isHidden()
     browser.select(window.settings.profiles[0])
     # Nothing to apply it to yet, but everything else works.
     assert not browser.apply_button.isEnabled() and browser.edit_button.isEnabled()
@@ -62,16 +62,15 @@ def test_groups_sorting_and_search(full):
     browser = LibraryDialog(full, True)
     browser.resize(1280, 680)
     assert browser.table.isColumnHidden(2)  # No profile has a zoom
-    assert names(browser) == ["10x · Loose", "4x · Low", "10x · Mid", "40x · High", "10x · Mid", "10x · Mid"]
+    assert names(browser) == ["Loose", "Low", "Mid", "High", "Mid", "Mid"]
     group(browser, "place", "north", "alpha")
-    assert names(browser) == ["4x · Low", "10x · Mid", "40x · High"] and browser.table.isColumnHidden(1)
+    assert names(browser) == ["Low", "Mid", "High"] and browser.table.isColumnHidden(1)
     group(browser, "place", "north")
     assert len(names(browser)) == 4 and not browser.table.isColumnHidden(1)
-    # Objectives sort by power, not by their first digit.
     browser.table.sortByColumn(0, module.Qt.AscendingOrder)
-    assert names(browser) == ["4x · Low", "10x · Mid", "10x · Mid", "40x · High"]
+    assert names(browser) == ["High", "Low", "Mid", "Mid"]
     browser.search.setText("south")
-    assert browser.group == ("all",) and names(browser) == ["10x · Mid"] and browser.item.collection == "South"
+    assert browser.group == ("all",) and names(browser) == ["Mid"] and browser.item.collection == "South"
     browser.search.setText("nothing like this")
     assert not browser.empty.isHidden() and browser.empty_import.isHidden()
 
@@ -85,6 +84,67 @@ def test_names_stay_readable(full, qt):
         assert browser.table.columnWidth(0) >= 140
         # Two microscopes can both have a 10x, so the whole list names them at any width.
         assert not browser.table.isColumnHidden(1)
+
+
+def test_names_sort_by_value(window):
+    for power in ("10x", "4x", "40x"):
+        window.settings = window.settings.put(replace(record("", objective=power), profile_id=power))
+    browser = LibraryDialog(window, True)
+    browser.table.sortByColumn(0, module.Qt.AscendingOrder)
+    assert names(browser) == [f"Alpha · {power} · 512 × 512" for power in ("4x", "10x", "40x")]
+
+
+def test_microscope_column_fits_its_names(window, qt):
+    scope = "Nikon A1R Confocal w/FCS + FLIM"
+    window.settings = Settings().put(record("", instrument=scope, short_name="A1R")).put(record("Mid"))
+    browser = LibraryDialog(window, True)
+    browser.resize(1280, 680)
+    browser.show()
+    qt.processEvents()
+    table = browser.table
+    assert "A1R · 10x · 512 × 512" in names(browser)
+    assert table.columnWidth(1) > table.fontMetrics().horizontalAdvance(scope)
+    # A width the user chose stays.
+    table.header().resizeSection(1, 150)
+    browser.reload()
+    assert table.columnWidth(1) == 150
+    # Very long names share the space, and the image size makes way.
+    window.settings = Settings().put(record("", instrument=scope * 4))
+    browser = LibraryDialog(window, True)
+    browser.resize(1280, 680)
+    browser.show()
+    qt.processEvents()
+    assert browser.table.isColumnHidden(3) and browser.table.columnWidth(0) > browser.table.viewport().width() * 0.4
+
+
+def test_name_follows_the_fields(window):
+    window.settings = Settings().put(record("", short_name="A"))
+    dialog = RecordDialog(window, True, typed=True)
+    dialog.fields["collection"].setText("")
+    dialog.fields["instrument"].setText("Alpha")
+    dialog.fields["objective"].setText("40x")
+    dialog.dimensions.setText("64 × 64")
+    dialog.size.setText("0.2")
+    assert dialog.name.text() == "Alpha · 40x · 64 × 64"
+    dialog.fields["collection"].setText("North")  # The short name of that microscope
+    assert dialog.fields["short_name"].text() == "A" and dialog.name.text() == "A · 40x · 64 × 64"
+    # A typed name stays, and clearing it returns to the default.
+    dialog.name.setText("Mine")
+    dialog.dimensions.setText("128 × 128")
+    assert dialog.name.text() == "Mine" and dialog.name.placeholderText() == "A · 40x · 128 × 128"
+    dialog.name.setText("")
+    dialog.name.editingFinished.emit()
+    assert dialog.name.text() == "A · 40x · 128 × 128"
+    QTest.keyClicks(dialog.fields["short_name"], "1")
+    dialog.store()
+    # The default is not stored, so it keeps following. The new short name applies to the other profile too.
+    assert [p.name for p in window.settings.profiles] == ["", ""]
+    assert [p.short_name for p in window.settings.profiles] == ["A1", "A1"]
+    edit = RecordDialog(window, True, window.settings.profiles[1])
+    assert edit.name.text() == "A1 · 40x · 128 × 128" and not edit.named
+    edit.name.setText("Mine")
+    edit.store()
+    assert window.settings.title(window.settings.profiles[1]) == "Mine"
 
 
 def test_move_several(full, monkeypatch):
@@ -115,7 +175,7 @@ def test_rename_and_merge(full, monkeypatch):
     group(browser, "place", "north", "alpha")
     answer.append("Gamma")
     browser.rename()
-    assert browser.group == ("place", "north", "gamma") and names(browser) == ["4x · Low", "10x · Mid", "40x · High"]
+    assert browser.group == ("place", "north", "gamma") and names(browser) == ["Low", "Mid", "High"]
     assert not asked
     group(browser, "place", "north")
     answer.append("south")
@@ -160,7 +220,7 @@ def test_typed_profile_is_never_automatic(window, paths):
     item, = window.settings.profiles
     assert (item.spacing, item.reference_size, item.fingerprint) == (Spacing(0.2, 0.4), (64, 64), None)
     assert item.source == "Calibrated manually" and item.name == ""
-    assert window.settings.title(item) == "20x"
+    assert window.settings.title(item) == "Old scope · 20x · 64 × 64"
     write_tag(paths[0], 0.2)
     assert window.open_path(paths[0]) and window.editor.spacing is None and window.matches == ((), ())
 
@@ -267,7 +327,7 @@ def test_duplicate_calculates(scanned, monkeypatch, tmp_path):
     assert (second.spacing, second.reference_size) == (Spacing(0.25, 0.25), (128, 128))
     assert second.preset_id == first.preset_id and second.profile_id != first.profile_id
     assert second.verified_on is None and first.verified_on == date(2026, 1, 1)
-    assert names(browser) == ["40x Oil · 64 × 64", "40x Oil · 128 × 128"] and browser.item == second
+    assert names(browser) == ["Scanner · 40x Oil · 64 × 64", "Scanner · 40x Oil · 128 × 128"] and browser.item == second
     # The copy recognises a scan of the same field at the new size by itself.
     write_tag(tmp_path / "b.tif", 0.25, 128)
     assert scanned.open_path(tmp_path / "b.tif") and scanned.calibration.profile == second
@@ -298,7 +358,7 @@ def test_duplicate_to_another_shape_asks(scanned, monkeypatch):
         dialog.name.setText("FLIM")
 
     duplicate(scanned, monkeypatch, change)
-    assert scanned.settings.title(scanned.settings.profiles[1]) == "40x Oil · FLIM"
+    assert scanned.settings.title(scanned.settings.profiles[1]) == "FLIM"
 
 
 def test_editing_never_recalculates(scanned):

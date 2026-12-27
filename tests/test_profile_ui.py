@@ -36,13 +36,13 @@ def test_save_then_reopen_without_clicks(window, paths):
     dialog.store()
     # The new profile is used at once and linked to a preset with the typed length.
     profile, = window.settings.profiles
-    assert window.calibration.profile == profile and card.name == "✓ 40x Oil" and card.place == "Scanner"
+    assert window.calibration.profile == profile and card.name == "✓ Scanner · 40x Oil · 64 × 64"
     preset = window.settings.preset(profile)
     assert (preset.name, preset.length) == ("Scanner · 40x Oil", 3)
     assert window.open_path(paths[0])
     assert window.editor.spacing == Spacing(0.2, 0.2) and window.editor.length.text() == "3"
     assert "file resolution" in card.reason.text() and card.preset.full.startswith("Preset · Scanner · 40x Oil")
-    assert window.status.text().startswith("40x Oil")
+    assert window.status.text().startswith("Scanner · 40x Oil")
     # A manual edit leaves the profile and offers it again.
     window.calibration.x.setText("0.3")
     assert window.calibration.profile is None and len(card.buttons) == 1
@@ -78,7 +78,7 @@ def test_camera_only_offers_objectives(window, paths):
     ten = replace(saved(info, "Ten", Spacing(0.1, 0.1)), objective="10x", profile_id="ten")
     window.settings = Settings().put(four).put(ten)
     assert window.open_path(paths[0])
-    assert [b.text() for b in window.card.buttons] == ["4x · Four", "10x · Ten"]
+    assert [b.text() for b in window.card.buttons] == ["Four", "Ten"]
     assert "Maker Cam-1" in window.card.reason.text() and window.editor.spacing is None
     window.card.buttons[1].click()
     assert window.editor.spacing == ten.spacing and not window.card.buttons
@@ -237,7 +237,7 @@ def test_new_size_is_added(window, paths, monkeypatch, size):
     assert new.reference_size == (size, size) and new.spacing.x == pytest.approx(0.135 * 1024 / size)
     assert (new.source, new.verified_on, new.preset_id) == ("Calculated from 1024 × 1024", None, look.profile_id)
     assert window.calibration.profile == new and window.export_button.isEnabled()
-    assert window.card.name == f"✓ 40x Oil · {size} × {size}" and window.settings.profiles[0] == profile
+    assert window.card.name == f"✓ Scan · 40x Oil · {size} × {size}" and window.settings.profiles[0] == profile
     # From now on each size applies its own profile.
     for side in (size, 1024):
         scan(paths[0], side, side)
@@ -269,10 +269,10 @@ def test_long_microscope_cannot_hide_the_objective(window, qt, paths):
     window.calibration_tab.click()
     qt.processEvents()
     card = window.card
-    assert card.title.text() == "✓ 40x Oil" and card.subtitle.full == scope
-    assert card.subtitle.fontMetrics().horizontalAdvance(card.subtitle.text()) <= card.inner_width()
+    assert card.title.full == f"✓ {scope}" and card.subtitle.text() == "40x Oil · 64 × 64"
+    assert card.title.fontMetrics().horizontalAdvance(card.title.text()) <= card.inner_width()
     window.calibration.x.setText("0.3")
-    assert [b.text() for b in card.buttons] == ["40x Oil"] and scope in card.buttons[0].toolTip()
+    assert card.buttons[0].text().endswith("\n40x Oil · 64 × 64") and scope in card.buttons[0].toolTip()
 
 
 def test_acquisition_is_listed_by_default(window, paths):
@@ -476,7 +476,7 @@ def test_same_magnification_offers(window, paths):
     oil = replace(saved(info, ""), objective="40x Oil", profile_id="oil")
     window.settings = Settings().put(air).put(oil)
     assert window.open_path(paths[0])
-    assert [b.text() for b in window.card.buttons] == ["40x Air", "40x Oil"] and window.card.columns == 2
+    assert [b.text() for b in window.card.buttons] == ["40x Air · 64 × 64", "40x Oil · 64 × 64"]
 
 
 def test_export_writes_profiles_as_stored(window, paths, monkeypatch, tmp_path):

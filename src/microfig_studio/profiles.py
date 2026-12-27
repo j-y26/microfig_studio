@@ -39,8 +39,8 @@ class Preset:
         return self.length is None or convert_length(self.length, self.unit) <= field_um / 2
 
 
-def own_label(profile):
-    """What the user called a profile. Earlier versions suggested names that only repeat the fields."""
+def _former_label(profile):
+    """The label of a profile from an earlier version, which also suggested names that only repeat the fields."""
     size = "×".join(map(str, profile.reference_size or ()))
     for glass in (lens(profile.objective), lens_label(profile.objective)):
         parts = [re.escape(p) for p in (profile.instrument.strip(), glass) if p]
@@ -54,15 +54,23 @@ def _setup(profile):
     return profile.collection.casefold(), profile.instrument.casefold(), lens_label(profile.objective).casefold()
 
 
+def _place(profile):
+    return _setup(profile)[:2]
+
+
 def _name_key(item):
-    """What tells records apart: the name of a preset, the setup and label of a profile."""
+    """What tells records apart: the name of a preset, the chosen name or the setup of a profile."""
     if isinstance(item, Preset):
         return item.name.casefold()
-    return (*_setup(item), item.zoom, item.reference_size, own_label(item).casefold())
+    return (*_place(item), item.name.casefold()) if item.name else (*_setup(item), item.zoom, item.reference_size)
 
 
-def _dimensions(profile):
-    return "{} × {}".format(*profile.reference_size) if profile.reference_size else "any size"
+def default_name(profile, zoom=True):
+    """Microscope, objective and image size, such as Stellaris 8 · 40x Oil · 2048 × 2048."""
+    return " · ".join(filter(None, (
+        profile.short_name or profile.instrument, lens_label(profile.objective),
+        f"zoom {profile.zoom:g}" if zoom and profile.zoom else "",
+        "{} × {}".format(*profile.reference_size) if profile.reference_size else ""))) or "Unnamed profile"
 
 
 @dataclass(frozen=True)
@@ -81,35 +89,45 @@ class Settings:
         """Number a name that is already taken by another record of the same kind."""
         kind = "profiles" if isinstance(item, CalibrationProfile) else "presets"
         names = {_name_key(r) for r in getattr(self, kind)}
-        base, result, n = item.name if kind == "presets" else own_label(item), item, 2
+        base, result, n = item.name or default_name(item), item, 2
         while _name_key(result) in names:
-            result = replace(item, name=f"{base} ({n})".strip())
+            result = replace(item, name=f"{base} ({n})")
             n += 1
         return result
 
     def title(self, profile):
-        """Such as 40x Oil. Zoom and image size appear only where they tell profiles apart."""
-        siblings = [p for p in self.profiles if _setup(p) == _setup(profile)]
-        parts = [lens_label(profile.objective)]
-        if profile.zoom and len({p.zoom for p in siblings} | {profile.zoom}) > 1:
-            parts.append(f"zoom {profile.zoom:g}")
-        if len({p.reference_size for p in siblings} | {profile.reference_size}) > 1:
-            parts.append(_dimensions(profile))
-        parts.append(own_label(profile))
-        return " · ".join(filter(None, parts)) or (_dimensions(profile) if profile.reference_size else "No objective")
+        """The chosen name, or the default. Zoom appears only where it tells profiles apart."""
+        return profile.name or default_name(profile, zoom=any(
+            not p.name and p.zoom != profile.zoom and p.profile_id != profile.profile_id
+            and (_setup(p), p.reference_size) == (_setup(profile), profile.reference_size) for p in self.profiles))
+
+    def short_name(self, collection, instrument):
+        """The short name in use for a microscope, or None if it has no profiles."""
+        place = collection.strip().casefold(), instrument.strip().casefold()
+        return next((p.short_name for p in self.profiles if place[1] and _place(p) == place), None)
+
+    def _settle(self, profile):
+        """Give an arriving profile the short name already in use at its microscope."""
+        short = self.short_name(profile.collection, profile.instrument)
+        return profile if short is None else replace(profile, short_name=short)
 
     def put(self, item):
-        """Replace only the specified ID. Display names never identify records."""
+        """Replace only the specified ID. Display names never identify records.
+
+        The short name of a profile applies to its whole microscope.
+        """
         kind = "profiles" if isinstance(item, CalibrationProfile) else "presets"
         records = getattr(self, kind)
         remaining = tuple(r for r in records if r.profile_id != item.profile_id)
         if any(_name_key(r) == _name_key(item) for r in remaining):
             if kind == "presets":
                 raise ValueError("That name is already used. Choose a different name.")
-            label = own_label(item)
-            raise ValueError(f"You already have {lens_label(item.objective) or 'a profile'} at {_dimensions(item)}"
-                             + (f" labelled {label}" if label else "")
-                             + f". Change the size or zoom, or {'the' if label else 'add a'} label.")
+            if item.name:
+                raise ValueError("Another profile of this microscope has that name. Choose a different name.")
+            raise ValueError(f"You already have {default_name(item)}. Change the size or zoom, or type another name.")
+        if kind == "profiles" and item.instrument:
+            remaining = tuple(replace(r, short_name=item.short_name) if _place(r) == _place(item) else r
+                              for r in remaining)
         return replace(self, **{kind: remaining + (item,)})
 
     def preset(self, profile):
@@ -141,12 +159,18 @@ class Settings:
             profiles=tuple(replace(p, preset_id="") if p.preset_id in ids else p
                            for p in self.profiles if p.profile_id not in ids))
 
-    def move(self, profiles, **place):
-        """Change the collection or microscope. A name already taken there is numbered."""
+    def move(self, profiles, renamed=False, **place):
+        """Change the collection or microscope. A name already taken there is numbered.
+
+        A short name stays with a renamed microscope, but not with profiles moved to another one.
+        """
         ids = {p.profile_id for p in profiles}
         result = replace(self, profiles=tuple(p for p in self.profiles if p.profile_id not in ids))
         for item in profiles:
-            result = result.put(result.unique(replace(item, name=own_label(item), **place)))
+            moved = replace(item, **place)
+            if not renamed and moved.instrument.casefold() != item.instrument.casefold():
+                moved = replace(moved, short_name="")
+            result = result.put(result.unique(result._settle(moved)))
         return result
 
     def _look(self, profile):
@@ -156,9 +180,10 @@ class Settings:
     def _equal(self, mine, other, item):
         """Equal content under any ID. A copy may carry a number after its name."""
         profile = isinstance(item, CalibrationProfile)
-        bases = {item.name, own_label(item)} if profile else {item.name}
-        if not (mine.name == item.name or profile and own_label(mine) == own_label(item)
-                or any(re.fullmatch(re.escape(b) + r" ?\(\d+\)", mine.name) for b in bases)):
+        if profile:
+            item = replace(item, short_name=mine.short_name)  # Belongs to the microscope, not to one profile
+        base = item.name or default_name(item)
+        if mine.name != item.name and not re.fullmatch(re.escape(base) + r" \(\d+\)", mine.name):
             return False
         if profile:
             if mine.preset_id != item.preset_id and self._look(mine) != other._look(item):
@@ -196,7 +221,8 @@ class Settings:
         for change, act in changes:
             item, kind = change.item, "profiles"
             if isinstance(item, CalibrationProfile):
-                item = replace(item, preset_id=moved.get(item.preset_id, item.preset_id))
+                rest = replace(result, profiles=tuple(p for p in result.profiles if p.profile_id != item.profile_id))
+                item = rest._settle(replace(item, preset_id=moved.get(item.preset_id, item.preset_id)))
             else:
                 kind = "presets"
                 if change.status == "same":
@@ -311,7 +337,7 @@ def _profile(data):
             print_["sampling"] = Spacing(**print_["sampling"])
         print_["size"] = tuple(print_["size"])
         data["fingerprint"] = Fingerprint(**print_)
-    for key in ("configuration", "collection", "instrument", "objective", "notes", "preset_id"):
+    for key in ("configuration", "collection", "instrument", "objective", "notes", "preset_id", "short_name"):
         if not isinstance(data.get(key, ""), str):
             raise ValueError(f"Invalid {key}.")
     return CalibrationProfile(**data)
@@ -335,14 +361,19 @@ def decode(raw: bytes) -> Settings:
                     raise ValueError("Missing or duplicate ID or name.")
                 ids.add(key)
                 if kind == "profiles":
-                    records.append(_profile(row))
+                    former = "short_name" not in row
+                    item = _profile(row)
+                    if former:  # Its name was a label, shown after the objective
+                        label = _former_label(item)
+                        item = replace(item, name=f"{default_name(item)} · {label}" if label else "")
+                        item = Settings(profiles=tuple(records)).unique(item)
+                    records.append(item)
                 else:
                     row["style"] = _style(row["style"])
                     convert_length(row["length"] if row.get("length") is not None else 1,
                                    row.get("unit", "µm"))
                     records.append(Preset(**row))
-                # Files from before titles may hold one setup under two names.
-                scoped_name = _name_key(records[-1]), records[-1].name.casefold()
+                scoped_name = _name_key(records[-1])
                 if scoped_name in names:
                     raise ValueError("Duplicate entry name in this group.")
                 names.add(scoped_name)

@@ -20,11 +20,12 @@ def preset_text(preset):
 
 
 def two_lines(name, metrics, width):
-    """Split a message at the last word that fits."""
+    """Split a name after the last part that fits, or a message after the last word."""
+    mark = " · " if " · " in name else " "
     head = name
-    while metrics.horizontalAdvance(head) > width and " " in head:
-        head = head.rpartition(" ")[0]
-    return head, name[len(head):].strip()
+    while metrics.horizontalAdvance(head) > width and mark in head:
+        head = head.rpartition(mark)[0]
+    return head, name[len(head):].removeprefix(mark).strip()
 
 
 class ElidedLabel(QLabel):
@@ -65,7 +66,7 @@ class ProfileCard(QFrame):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 12, 14, 12)
         layout.setSpacing(8)
-        self.name = self.place = ""
+        self.name = ""
         self.title, self.subtitle = ElidedLabel("heading"), ElidedLabel()
         self.reason = QLabel(objectName="muted")
         self.reason.setTextFormat(Qt.PlainText)
@@ -103,10 +104,9 @@ class ProfileCard(QFrame):
         self.crop.clicked.connect(lambda: self.cropped.emit(self.start))
 
     def show_name(self):
-        """What tells profiles apart comes first, so a long microscope name cannot hide it."""
+        """Use a second line where needed, so a long microscope name cannot hide the objective."""
         self.title.ensurePolished()
-        head, rest = (self.name, self.place) if self.place else \
-            two_lines(self.name, self.title.fontMetrics(), self.inner_width())
+        head, rest = two_lines(self.name, self.title.fontMetrics(), self.inner_width())
         self.title.show_text(head)
         self.subtitle.show_text(rest)
 
@@ -122,8 +122,9 @@ class ProfileCard(QFrame):
     def shorten_buttons(self):
         for button, name in zip(self.buttons, self.names):
             if self.columns == 1:
-                button.setText(button.fontMetrics().elidedText(
-                    name, Qt.ElideMiddle, self.inner_width() - 28))
+                metrics, width = button.fontMetrics(), self.inner_width() - 28
+                button.setText("\n".join(metrics.elidedText(line, Qt.ElideMiddle, width)
+                                         for line in two_lines(name, metrics, width) if line))
 
     def show_length(self, text):
         """Say why the bar does not have the length of its preset. Empty when it has."""
@@ -155,13 +156,12 @@ class ProfileCard(QFrame):
 
     def refresh(self, info, matches, profile, title, preset, candidate, *, pending, spacing):
         """Describe the state of the open image without changing it."""
-        color = self.place = ""
+        color = ""
         offered, self.start, self.adds = (), None, False
         size = f"{info.width} × {info.height}"
         choose, starts = offers(matches, info)
         if profile:
             self.name = ("" if pending else "✓ ") + title(profile)
-            self.place = profile.instrument
             color = "#f1be75" if pending else "#73e3cc"
             agreed = agreement(profile, info)
             why = "Not confirmed" if pending else (
