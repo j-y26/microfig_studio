@@ -51,6 +51,7 @@ already open. No edits are written to the source.
 | Wheel | Zoom around the pointer |
 | Double-click or Ctrl+0 | Fit and follow window size |
 | Ctrl+1 | One source pixel per physical display pixel |
+| **View → Text size** | Make all text and panels smaller or larger, from 90 to 150%. Kept for later sessions. Images and exports do not change. |
 | I | Toggle the right inspector |
 | Tab | Toggle focus mode while the canvas has focus. Navigate fields in the inspector. |
 
@@ -265,7 +266,7 @@ application configuration directory. **Library → Open folder** shows it
 | File | Contents |
 | --- | --- |
 | `library.json` | Profiles and presets, in the same format as an export |
-| `settings.json` | Last appearance, output folder and export options, saved on closing |
+| `settings.json` | Text size, saved at once. Last appearance, output folder and export options, saved on closing |
 | `*.bak` | The previous version of each |
 
 If either file cannot be read, both are left untouched and nothing is saved until

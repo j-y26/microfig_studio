@@ -15,6 +15,7 @@ from .naming import Options
 from .rendering import CORNERS, LENGTHS, SIDES, Style, default_margin_y
 
 VERSION = 1
+TEXT_SIZES = 90, 100, 115, 130, 150  # Percent
 DEFAULTS = 2  # Raise when remembered choices should follow new defaults once
 # Sizes of the first default look.
 FORMER = dict(thickness=1, margin_x=2, margin_y=2, font_size=4.5, gap=0.7, padding=1.5)
@@ -48,6 +49,7 @@ class Settings:
     export: Options = Options()
     version: int = VERSION
     defaults: int = DEFAULTS
+    text_size: int = 100
 
     def unique(self, item):
         """Number a name that is already taken by another record of the same kind."""
@@ -234,7 +236,8 @@ def decode(raw: bytes) -> Settings:
         data["defaults"] = DEFAULTS
         settings = Settings(**data)
         if (not isinstance(settings.output_folder, str) or not isinstance(settings.last_profile, str)
-                or "\x00" in settings.output_folder):
+                or "\x00" in settings.output_folder
+                or type(settings.text_size) is not int or settings.text_size not in TEXT_SIZES):
             raise ValueError("Invalid session preferences.")
         return settings
     except (AttributeError, KeyError, TypeError, OverflowError, ValueError) as exc:
@@ -245,7 +248,7 @@ def encode(settings: Settings, *, portable=False) -> bytes:
     data = asdict(settings)
     if portable:
         # No local folder names or session choices in a shared library.
-        for key in ("appearance", "output_folder", "last_profile", "export", "defaults"):
+        for key in ("appearance", "output_folder", "last_profile", "export", "defaults", "text_size"):
             data.pop(key)
     raw = json.dumps(data, default=date.isoformat, allow_nan=False, indent=2,
                      ensure_ascii=False).encode()

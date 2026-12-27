@@ -16,6 +16,7 @@ from ..image_io import is_original, load_image
 from ..matching import fingerprint, lens
 from ..naming import TOKENS, Options, clean, output_name, unique
 from ..rendering import export, format_length, overlay_path
+from .theme import px
 
 FORMATS = [("Uncompressed", "none"), ("LZW", "lzw"), ("ZIP", "zip")]
 
@@ -38,7 +39,7 @@ def report_dialog(parent, title, summary, lines):
     dialog = QDialog(parent)
     dialog.setAttribute(Qt.WA_DeleteOnClose)
     dialog.setWindowTitle(title)
-    dialog.resize(680, 380)
+    dialog.resize(px(740), px(410))
     layout = QVBoxLayout(dialog)
     message = QLabel(summary)
     message.setTextFormat(Qt.PlainText)
@@ -189,8 +190,8 @@ class ExportDialog(QDialog):
         self.rows.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.rows.setToolTip("Double-click a name to change it.")
         self.rows.header().setSectionResizeMode(QHeaderView.Interactive)
-        self.rows.header().resizeSection(0, 220)
-        self.rows.header().resizeSection(1, 280)
+        self.rows.header().resizeSection(0, px(240))
+        self.rows.header().resizeSection(1, px(300))
         self.rows.itemDoubleClicked.connect(self.edit_name)
         self.rows.itemChanged.connect(self.row_edited)
         layout.addWidget(self.rows, 1)
@@ -252,7 +253,7 @@ class ExportDialog(QDialog):
         self.rows.setVisible(not single)
         self.form.setRowVisible(self.name, single)
         self.refresh()
-        self.resize(560, 0) if single else self.resize(820, 560)
+        self.resize(px(620), 0) if single else self.resize(px(980), px(600))
         self.fit()
 
     def showEvent(self, event):

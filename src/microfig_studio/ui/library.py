@@ -19,6 +19,7 @@ from ..profiles import Preset, decode, encode, library_path
 from ..rendering import format_length
 from .editor import field, number
 from .profile_card import preset_text
+from .theme import fix, px
 
 NEW = "new"  # Preset choice that saves the current look together with the profile
 
@@ -56,7 +57,7 @@ class RecordDialog(QDialog):
     def __init__(self, parent, microscope, existing=None):
         super().__init__(parent)
         self.setWindowTitle("Microscope profile" if microscope else "Appearance preset")
-        self.setMinimumWidth(440)
+        self.setMinimumWidth(px(480))
         self.window = parent
         self.existing = existing
         self.microscope = microscope
@@ -231,7 +232,7 @@ class LibraryDialog(QDialog):
         self.kind = "profiles" if microscope else "presets"
         self.item = None
         self.setWindowTitle("Microscope profiles" if microscope else "Appearance presets")
-        self.resize(560, 600)
+        self.resize(px(620), px(640))
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 18, 20, 16)
         layout.setSpacing(12)
@@ -286,7 +287,7 @@ class LibraryDialog(QDialog):
         row.addWidget(self.library)
         row.addStretch()
         self.apply_button = QPushButton("Apply", objectName="export")
-        self.apply_button.setFixedWidth(96)
+        fix(self.apply_button, 104)
         self.apply_button.clicked.connect(self.apply)
         row.addWidget(self.apply_button)
         for button in (self.edit_button, self.copy_button, self.archive_button, self.library):

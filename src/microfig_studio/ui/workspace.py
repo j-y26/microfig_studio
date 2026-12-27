@@ -19,6 +19,7 @@ from ..shots import copy_size, follow, group, links, member_name, shot_name, siz
 from .apply import ApplyDialog
 from .editor import CalibrationEditor, ScaleBarEditor
 from .export import ExportDialog, report_dialog
+from .theme import fix, px
 from .viewer import data_depth, preview
 
 
@@ -114,7 +115,7 @@ class ImageList(QTreeWidget):
 
     def fold(self, event):
         row = self.itemAt(event.position().toPoint())
-        if event.button() != Qt.LeftButton or not row or not row.childCount() or event.position().x() >= 26:
+        if event.button() != Qt.LeftButton or not row or not row.childCount() or event.position().x() >= px(28):
             return False
         row.setExpanded(not row.isExpanded())
         return True
@@ -136,7 +137,7 @@ class Workspace(QWidget):
         self.current = None
         self.busy = False
         self.linked = {}  # What each member of the current shot shares with the current image
-        self.setFixedWidth(244)
+        fix(self, 280)
         layout = QVBoxLayout(self)
         self.title = QLabel("Images", objectName="heading")
         layout.addWidget(self.title)
@@ -149,9 +150,8 @@ class Workspace(QWidget):
         self.rows.header().setSectionResizeMode(0, QHeaderView.Stretch)
         self.rows.header().setSectionResizeMode(1, QHeaderView.Fixed)
         self.rows.header().setMinimumSectionSize(24)
-        self.rows.header().resizeSection(1, 26)
         self.rows.setSelectionMode(QAbstractItemView.ExtendedSelection)
-        self.rows.setIconSize(QSize(40, 40))
+        fix(self.rows, icon=44)
         self.rows.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.rows.setToolTip("Click to work on an image. Ctrl- or Shift-click to select several.")
         self.rows.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -272,6 +272,10 @@ class Workspace(QWidget):
     def members(self, shot):
         return [e for e in self.entries if e.shot is shot] if shot else []
 
+    def fit_rows(self):
+        """The close column follows the text size."""
+        self.rows.header().resizeSection(1, px(28))
+
     def arrange(self):
         """Rebuild the list with each shot in one piece, keeping the opening order otherwise."""
         chosen, position = self.selected(), self.rows.verticalScrollBar().value()
@@ -318,7 +322,7 @@ class Workspace(QWidget):
             row.setSizeHint(column, QSize(0, lines + 16))
         parent.addChild(row) if parent else self.rows.addTopLevelItem(row)
         close = QPushButton("×", objectName="close")
-        close.setFixedSize(22, 22)
+        fix(close, 24, 24)
         close.setFocusPolicy(Qt.NoFocus)
         close.setToolTip(tip)
         close.setAccessibleName(f"Close {entry.info.path.name}" if entry else tip)
@@ -415,7 +419,7 @@ class Workspace(QWidget):
             name = name if channel == stem else channel
 
         def short(text):
-            return metrics.elidedText(text, Qt.ElideMiddle, 104 if entry.shot else 108)
+            return metrics.elidedText(text, Qt.ElideMiddle, px(120) if entry.shot else px(124))
 
         entry.row.setText(0, short(name) + "\n" + short(state) + (" •" if entry.changed else ""))
         note = "\nSettings changed since the last export" if entry.changed else ""
@@ -430,7 +434,7 @@ class Workspace(QWidget):
     def paint_shot(self, shot):
         """Keep problems and changes visible while the shot is folded."""
         members = self.members(shot)
-        name = self.rows.fontMetrics().elidedText(self.shot_name(shot), Qt.ElideMiddle, 72)
+        name = self.rows.fontMetrics().elidedText(self.shot_name(shot), Qt.ElideMiddle, px(80))
         text = f"{'▾' if shot.row.isExpanded() else '▸'}  {name} · {len(members)} images"
         shot.row.setText(0, text + (" •" if any(e.changed for e in members) else ""))
         ready = sum(bool(e.patch) for e in members)

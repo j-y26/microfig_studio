@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
 from ..matching import close, contradictions, differences, fingerprint
 from ..rendering import format_length
 from ..shots import copy_size
+from .theme import px
 
 
 @dataclass(frozen=True, eq=False)
@@ -97,7 +98,7 @@ class ApplyDialog(QDialog):
         workspace.capture()
         self.workspace, self.source, self.targets = workspace, source, targets
         self.setWindowTitle("Apply to other images")
-        self.resize(800, 520)
+        self.resize(px(880), px(560))
         layout = QVBoxLayout(self)
         layout.setSpacing(12)
         title = QLabel(f"Copy from {source.info.path.name}", objectName="heading")
@@ -124,7 +125,7 @@ class ApplyDialog(QDialog):
         self.rows.setSelectionMode(QAbstractItemView.NoSelection)
         self.rows.setFocusPolicy(Qt.NoFocus)
         self.rows.header().setSectionResizeMode(QHeaderView.Interactive)
-        self.rows.header().resizeSection(0, 230)
+        self.rows.header().resizeSection(0, px(250))
         self.rows.itemChanged.connect(self.count)
         layout.addWidget(self.rows, 1)
         buttons = QDialogButtonBox(QDialogButtonBox.Cancel)

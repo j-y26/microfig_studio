@@ -6,6 +6,7 @@ from PySide6.QtGui import QColor, QImage, QPainter
 from PySide6.QtWidgets import QWidget
 
 from ..models import Image
+from .theme import px
 
 
 DEPTHS = (12, 14, 16)
@@ -150,14 +151,14 @@ class Viewer(QWidget):
             painter.fillRect(self.rect(), QColor("#303236"))
             if self.frame.isNull():
                 font = self.font()
-                font.setPixelSize(20)
+                font.setPixelSize(px(22))
                 painter.setFont(font)
                 painter.setPen(QColor("#E9EEF3"))
-                painter.drawText(self.rect().translated(0, -18), Qt.AlignCenter, "Drop TIFFs here")
-                font.setPixelSize(14)
+                painter.drawText(self.rect().translated(0, -px(20)), Qt.AlignCenter, "Drop TIFFs here")
+                font.setPixelSize(px(16))
                 painter.setFont(font)
                 painter.setPen(QColor("#A2AEBB"))
-                painter.drawText(self.rect().translated(0, 18), Qt.AlignCenter,
+                painter.drawText(self.rect().translated(0, px(20)), Qt.AlignCenter,
                                  "Open one or more grayscale or RGB images")
                 return
             painter.setRenderHint(QPainter.SmoothPixmapTransform,

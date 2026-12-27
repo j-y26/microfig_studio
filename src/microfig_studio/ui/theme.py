@@ -1,13 +1,15 @@
 """Dark workspace palette and small, resolution-independent tool icons."""
 
 from pathlib import Path
+import re
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
+from PySide6.QtWidgets import QWidget
 
 STYLE = """
-QWidget { color: #e9eef3; font-size: 14px; }
+QWidget { color: #e9eef3; font-size: 16px; }
 QMainWindow, QDialog, QMessageBox { background: #14171c; }
 QFrame#header, QFrame#tools, QScrollArea, QWidget#panel { background: #191d23; }
 #header { border-bottom: 1px solid #30363e; }
@@ -19,9 +21,10 @@ QScrollBar::handle:vertical { background: #465362; min-height: 30px; border-radi
 QScrollBar::handle:vertical:hover { background: #627589; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
-QLabel#heading { font-size: 16px; font-weight: bold; }
+QLabel#heading { font-size: 18px; font-weight: bold; }
 QLabel#muted { color: #a2aebb; }
-#footer QLabel, #footer QPushButton { font-size: 13px; }
+#footer QLabel, #footer QPushButton { font-size: 15px; }
+QPushButton#menu::menu-indicator { image: none; width: 0; }
 QLabel#warning { color: #f1be75; }
 QPushButton#tab { padding: 3px; }
 QPushButton#tab:checked { background: transparent; border-radius: 0; color: #73e3cc; border-bottom: 2px solid #73e3cc; }
@@ -47,7 +50,7 @@ QMenu, QComboBox QAbstractItemView { background: #22272F; selection-background-c
 QMenu::item { padding: 9px 16px; }
 QMenu::item:selected { background: #31534f; }
 QCheckBox { spacing: 8px; }
-QCheckBox::indicator, QTreeWidget::indicator { width: 15px; height: 15px; border: 1px solid #627589; border-radius: 4px; }
+QCheckBox::indicator, QTreeWidget::indicator { width: 16px; height: 16px; border: 1px solid #627589; border-radius: 4px; }
 QCheckBox::indicator:checked, QTreeWidget::indicator:checked { background: #73e3cc; border-color: #73e3cc; image: url("CHECK"); }
 QCheckBox::indicator:hover { border-color: #73e3cc; }
 QTreeWidget { outline: none; }
@@ -59,14 +62,54 @@ QDialog QTreeWidget::branch:selected { background: #203d3e; }
 #images QTreeWidget { background: #14171c; border: none; padding: 0; }
 #images QTreeWidget::item { padding: 7px 2px; border-bottom: 1px solid #262c34; }
 #images QTreeWidget::item:selected { background: #29413f; }
-QPushButton#close { padding: 0; color: #798492; font-size: 16px; }
+QPushButton#close { padding: 0; color: #798492; font-size: 18px; }
 QPushButton#close:hover { background: #3a434e; color: #e9eef3; }
 QLineEdit:focus, QComboBox:focus { border-color: #73e3cc; }
 QDoubleSpinBox:disabled { color: #798492; }
 QTreeWidget, QPlainTextEdit, QLineEdit, QComboBox, QDoubleSpinBox, QSpinBox { background: #101317; padding: 4px 6px; border: 1px solid #30363e; border-radius: 5px; }
 QDoubleSpinBox:focus, QSpinBox:focus { border-color: #73e3cc; }
 QToolTip { color: #e9eef3; background: #22272f; border: 1px solid #30363e; }
-""".replace("CHECK", Path(__file__).with_name("check.svg").as_posix())
+"""
+
+_percent = 100  # Text size. Sizes in this package are given for 100%.
+
+
+def px(size: int) -> int:
+    """Scale a dimension with the text."""
+    return max(1, round(size * _percent / 100))
+
+
+def stylesheet() -> str:
+    """The style at the current text size. Hairlines of 1 or 2 px stay sharp."""
+    scaled = re.sub(r"\b(\d+)px", lambda m: m[0] if int(m[1]) <= 2 else f"{px(int(m[1]))}px", STYLE)
+    return scaled.replace("CHECK", Path(__file__).with_name("check.svg").as_posix())
+
+
+def fix(widget, width=0, height=0, icon=0):
+    """Fix dimensions that follow the text size. Zero leaves one free."""
+    widget.setProperty("fixed", (width, height, icon))
+    _fit(widget)
+
+
+def _fit(widget):
+    width, height, glyph = widget.property("fixed")
+    if width:
+        widget.setFixedWidth(px(width))
+    if height:
+        widget.setFixedHeight(px(height))
+    if glyph:
+        widget.setIconSize(QSize(px(glyph), px(glyph)))
+
+
+def set_text_size(percent: int, window=None):
+    """Rescale an open window. Without one, only set the size for new widgets."""
+    global _percent
+    _percent = percent
+    if window:
+        window.setStyleSheet(stylesheet())
+        for widget in window.findChildren(QWidget):
+            if widget.property("fixed"):
+                _fit(widget)
 
 _PATHS = {
     "brand": "M2 8V2H8 M16 2H22V8 M22 16V22H16 M8 22H2V16 M7 17H17",

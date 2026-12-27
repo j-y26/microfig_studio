@@ -2,7 +2,7 @@
 
 from math import floor, isfinite, log10
 
-from PySide6.QtCore import QSize, Signal, QSignalBlocker, Qt
+from PySide6.QtCore import Signal, QSignalBlocker, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractSpinBox, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDoubleSpinBox,
@@ -14,7 +14,7 @@ from ..matching import contradictions
 from ..rendering import (
     CORNERS, LENGTHS, SIDES, Style, default_margin_y, font_for, font_key, format_length, installed_fonts, render,
 )
-from .theme import icon
+from .theme import fix, icon
 
 
 def suggested_length(field_um: float) -> float:
@@ -90,7 +90,7 @@ class CalibrationEditor(QWidget):
             value.setMinimumWidth(0)
             self.values[title] = value
             name = QLabel(title, objectName="muted")
-            name.setFixedWidth(76)
+            fix(name, 88)
             self.form_of(title).addRow(name, value)
         layout.addLayout(self.setup)
         self.details = QPushButton("More details ▸", objectName="disclosure")
@@ -129,9 +129,6 @@ class CalibrationEditor(QWidget):
         y_row = QHBoxLayout()
         y_row.addWidget(self.y, 1)
         self.y_unit = QLabel(self.units.currentText(), objectName="muted")
-        # Equal widths keep the X and Y fields aligned.
-        self.units.setFixedWidth(self.units.sizeHint().width())
-        self.y_unit.setFixedWidth(self.units.sizeHint().width())
         y_row.addWidget(self.y_unit)
         self.x_label = QLabel("Pixel size")
         self.sizes.addRow(self.x_label, x_row)
@@ -155,6 +152,12 @@ class CalibrationEditor(QWidget):
         self.y.textChanged.connect(self.validate)
         self.units.currentTextChanged.connect(self.change_unit)
         self.split_axes(False)
+
+    def fit_units(self):
+        """Equal widths keep the X and Y fields aligned. Needs the final text size."""
+        self.units.ensurePolished()
+        for widget in (self.units, self.y_unit):
+            widget.setFixedWidth(self.units.sizeHint().width())
 
     def form_of(self, title):
         """List what defines the image. Provenance and minor facts are one click away."""
@@ -368,7 +371,7 @@ class Swatches(QWidget):
 
     def swatch(self, tip):
         button = QPushButton(checkable=True)
-        button.setFixedSize(30, 26)
+        fix(button, 32, 28)
         button.setToolTip(tip)
         button.setAccessibleName(tip)
         self.group.addButton(button)
@@ -433,8 +436,7 @@ class CornerPicker(QWidget):
         for index, corner in enumerate(CORNERS):
             button = QPushButton(checkable=True)
             button.setIcon(icon(corner))
-            button.setIconSize(QSize(22, 22))
-            button.setFixedSize(32, 28)
+            fix(button, 34, 30, icon=23)
             name = corner.replace("-", " ").capitalize()
             button.setToolTip(name)
             button.setAccessibleName(name)

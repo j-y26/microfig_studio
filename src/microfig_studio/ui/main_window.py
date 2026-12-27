@@ -3,8 +3,8 @@
 from dataclasses import replace
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QSize, QStandardPaths
-from PySide6.QtGui import QIcon, QImage, QShortcut
+from PySide6.QtCore import Qt, QStandardPaths
+from PySide6.QtGui import QActionGroup, QIcon, QImage, QShortcut
 from PySide6.QtWidgets import (
     QButtonGroup, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel,
     QAbstractSpinBox, QCheckBox, QComboBox, QMainWindow, QMenu, QMessageBox, QPushButton, QScrollArea, QSpinBox,
@@ -14,13 +14,13 @@ from PySide6.QtWidgets import (
 from ..calibration import convert_length
 from ..image_io import load_image
 from ..matching import Matches, find, rescanned
-from ..profiles import load, save
+from ..profiles import TEXT_SIZES, load, save
 from ..rendering import format_length
 from .editor import CalibrationEditor, ScaleBarEditor
 from .export import ExportDialog
 from .library import LibraryDialog, RecordDialog
 from .profile_card import ProfileCard
-from .theme import STYLE, icon
+from .theme import fix, icon, px, set_text_size, stylesheet
 from .viewer import DEPTHS, Viewer, data_depth, intensity_limits, preview
 from .workspace import Workspace
 
@@ -39,8 +39,7 @@ def button(text, tip, action=None, symbol=None, role=None):
     result.setAccessibleName(tip)
     if symbol:
         result.setIcon(icon(symbol))
-        result.setIconSize(QSize(23, 23))
-        result.setFixedSize(38, 38)
+        fix(result, 38, 38, icon=23)
     if action:
         result.clicked.connect(action)
     return result
@@ -51,10 +50,10 @@ def strip(name, size, vertical=False):
     layout = QVBoxLayout(frame) if vertical else QHBoxLayout(frame)
     if vertical:
         layout.setContentsMargins(7, 12, 7, 12)
-        frame.setFixedWidth(size)
+        fix(frame, size)
     else:
         layout.setContentsMargins(14, 0, 14, 0)
-        frame.setFixedHeight(size)
+        fix(frame, height=size)
     return frame, layout
 
 
@@ -70,6 +69,7 @@ class MainWindow(QMainWindow):
         self.settings, error = load(self.settings_path)
         # Leave unknown versions and broken files intact, including on exit.
         self.settings_error = f"{error}\nSettings and library are read-only." if error else ""
+        set_text_size(self.settings.text_size)
         self.output_folder = self.settings.output_folder
         self.export_options = self.settings.export
         self.preview_note = ""
@@ -79,8 +79,7 @@ class MainWindow(QMainWindow):
         self.viewer = Viewer()
         self.setWindowTitle("MicroFig Studio")
         self.resize(1280, 800)
-        self.setMinimumSize(840, 520)
-        self.setStyleSheet(STYLE)
+        self.setStyleSheet(stylesheet())
         self.setAcceptDrops(True)
         self.setCentralWidget(QWidget())
         root = QVBoxLayout(self.centralWidget())
@@ -94,6 +93,7 @@ class MainWindow(QMainWindow):
         top.addSpacing(6)
         top.addWidget(label("MicroFig Studio", "heading"))
         top.addSpacing(22)
+        top.addWidget(self.make_view_menu())
         top.addWidget(button("Open…", "Open TIFF (Ctrl+O)", self.choose))
         self.filename = label()
         self.filename.setAlignment(Qt.AlignCenter)
@@ -102,7 +102,7 @@ class MainWindow(QMainWindow):
         top.addSpacing(105)
         self.export_button = button("Export", "Set a valid scale bar before exporting", self.export)
         self.export_button.setObjectName("export")
-        self.export_button.setFixedWidth(100)
+        fix(self.export_button, 110)
         self.export_button.setEnabled(False)
         top.addWidget(self.export_button)
         self.restore = button("", "Show image info (I)", self.toggle_info, "panel")
@@ -113,7 +113,7 @@ class MainWindow(QMainWindow):
         body = QHBoxLayout()
         body.setSpacing(0)
         root.addLayout(body, 1)
-        self.tools, tools = strip("tools", 52, vertical=True)
+        self.tools, tools = strip("tools", 54, vertical=True)
         self.workspace = Workspace(self)
         self.list_tool = button("", "Show or hide open images", symbol="queue")
         self.list_tool.setCheckable(True)
@@ -143,13 +143,13 @@ class MainWindow(QMainWindow):
         self.inspector = self.make_inspector()
         body.addWidget(self.inspector)
 
-        footer, bottom = strip("footer", 38)
+        footer, bottom = strip("footer", 40)
         self.summary, self.status = label(), label("", "warning")
         self.status.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         bottom.addWidget(self.summary, 1)
         self.percent = label("—")
         self.percent.setAlignment(Qt.AlignCenter)
-        self.percent.setMinimumWidth(52)
+        fix(self.percent, 62)
         self.fit_button = button("Fit", "Fit image (Ctrl+0)", self.viewer.fit)
         self.controls = [button("−", "Zoom out", lambda: self.viewer.zoom(0.8)),
                          self.percent, button("+", "Zoom in", lambda: self.viewer.zoom(1.25)),
@@ -159,6 +159,7 @@ class MainWindow(QMainWindow):
             widget.setEnabled(False)
         bottom.addWidget(self.status, 1)
         root.addWidget(footer)
+        self.fit_window()
         self.viewer.zoom_changed.connect(self.show_zoom)
         self.editor.changed.connect(self.update_annotation)
         self.editor.apply_style(self.settings.appearance)
@@ -176,6 +177,59 @@ class MainWindow(QMainWindow):
                 QShortcut(key, self.viewer, activated=action, context=Qt.WidgetShortcut)
             else:
                 QShortcut(key, self, activated=action)
+
+    def make_view_menu(self):
+        """Set-once and occasional choices, out of the way of daily work."""
+        view = button("View ▾", "Text size and panels", role="menu")
+        menu = QMenu(view)
+        view.setMenu(menu)
+        sizes = menu.addMenu("Text size")
+        group = QActionGroup(self)
+        self.text_sizes = {}
+        for percent in TEXT_SIZES:
+            choice = sizes.addAction(f"{percent}%")
+            choice.setCheckable(True)
+            choice.setChecked(percent == self.settings.text_size)
+            choice.triggered.connect(lambda checked=False, p=percent: self.change_text_size(p))
+            group.addAction(choice)
+            self.text_sizes[percent] = choice
+        menu.addSeparator()
+        # The text after a tab is shown as the shortcut. The canvas owns the real ones.
+        self.view_list = menu.addAction("Image list", lambda: self.list_tool.toggle())
+        self.view_panel = menu.addAction("Side panel\tI", self.toggle_info)
+        self.view_focus = menu.addAction("Focus mode\tTab", self.toggle_focus)
+        for choice in (self.view_list, self.view_panel):
+            choice.setCheckable(True)
+        menu.aboutToShow.connect(self.show_view_state)
+        return view
+
+    def show_view_state(self):
+        self.view_list.setChecked(self.list_tool.isChecked())
+        self.view_panel.setChecked(not self.inspector.isHidden())
+
+    def change_text_size(self, percent):
+        """Resize the interface at once and remember it. Images and exports stay the same."""
+        set_text_size(percent, self)
+        self.fit_window()
+        if self.image is not None:
+            self.show_file_name()
+        self.workspace.arrange()
+        self.update_annotation()
+        self.save_settings(replace(self.settings, text_size=percent))
+
+    def fit_window(self):
+        """Keep room for the canvas beside both panels, within what the screen offers."""
+        self.calibration.fit_units()
+        self.workspace.fit_rows()
+        room = self.screen().availableSize()
+        self.setMinimumSize(min(px(54 + 280 + 344) + 240, room.width()), min(px(520), room.height()))
+
+    def show_file_name(self):
+        path = self.image.info.path
+        for item in (self.filename, self.name):
+            item.ensurePolished()
+            item.setText(item.fontMetrics().elidedText(path.name, Qt.ElideMiddle, px(280)))
+            item.setToolTip(str(path))
 
     def save_settings(self, settings):
         try:
@@ -198,7 +252,7 @@ class MainWindow(QMainWindow):
 
     def make_inspector(self):
         scroll = QScrollArea()
-        scroll.setFixedWidth(312)
+        fix(scroll, 344)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         scroll.setWidgetResizable(True)
         panel = QWidget(objectName="panel")
@@ -214,7 +268,7 @@ class MainWindow(QMainWindow):
         for tab in (self.info_tab, self.calibration_tab, self.bar_tab):
             tab.setObjectName("tab")
             tab.setCheckable(True)
-            tab.setFixedHeight(46)
+            fix(tab, height=46)
             tabs.addWidget(tab)
         self.calibration_tab.setEnabled(False)
         self.bar_tab.setEnabled(False)
@@ -350,7 +404,7 @@ class MainWindow(QMainWindow):
             status = f"{length} {unit}  ·  {patch.geometry.width_px} px"
             if self.calibration.profile:
                 name = self.status.fontMetrics().elidedText(
-                    self.calibration.profile.name, Qt.ElideMiddle, 240)
+                    self.calibration.profile.name, Qt.ElideMiddle, px(270))
                 status = f"{name}  ·  {status}"
         self.status.setText(self.preview_note + status if not self.settings_error else "Settings unavailable")
         self.status.setStyleSheet("color: #73e3cc;" if patch else "")
@@ -358,7 +412,7 @@ class MainWindow(QMainWindow):
 
     def notify(self, text, details=""):
         """Report a finished action in the footer until the next change."""
-        self.status.setText(self.status.fontMetrics().elidedText(text, Qt.ElideMiddle, 340))
+        self.status.setText(self.status.fontMetrics().elidedText(text, Qt.ElideMiddle, px(380)))
         self.status.setToolTip(details)
 
     def export(self):
@@ -426,6 +480,7 @@ class MainWindow(QMainWindow):
         self.tools.setVisible(not self.focus_mode)
         self.workspace.setVisible(not self.focus_mode and self.list_tool.isChecked())
         self.inspector.setVisible(not self.focus_mode and self.was_open)
+        self.viewer.setFocus()  # Tab leaves focus mode only from the canvas
 
     def choose(self):
         paths, _ = QFileDialog.getOpenFileNames(self, "Open images", "", "TIFF (*.tif *.tiff *.TIF *.TIFF)")
@@ -462,9 +517,7 @@ class MainWindow(QMainWindow):
         for item in self.controls:
             item.setEnabled(True)
         self.viewer.set_frame(frame)
-        for item in (self.filename, self.name):
-            item.setText(item.fontMetrics().elidedText(info.path.name, Qt.ElideMiddle, 250))
-            item.setToolTip(str(info.path))
+        self.show_file_name()
         self.kind.setText("Single-plane TIFF")
         self.bar_tool.setEnabled(True)
         self.calibration_tab.setEnabled(True)

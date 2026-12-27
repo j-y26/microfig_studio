@@ -117,7 +117,7 @@ def test_long_names_stay_inside_the_card(window, qt, paths, name, lines):
     window.calibration_tab.click()
     qt.processEvents()
     card = window.card
-    assert card.name == f"✓ {name}" and window.inspector.width() == 312
+    assert card.name == f"✓ {name}" and window.inspector.width() == 344
     if lines:
         assert (card.title.text(), card.subtitle.text()) == lines
     for label in (card.title, card.subtitle, card.preset):
