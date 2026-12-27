@@ -466,8 +466,8 @@ class LibraryDialog(QDialog):
             self.show_facts(item.name, [
                 ("Length", length, False),
                 ("Position", style.corner.replace("-", " ").capitalize(), False),
-                ("Thickness", f"{style.thickness:g} {style.sizing}", False),
-                ("Label", f"{style.font_size:g} {style.sizing}" if style.label else "Off", False)])
+                ("Thickness", f"{style.thickness:.4g} {style.sizing}", False),
+                ("Label", f"{style.font_size:.4g} {style.sizing}, {style.label_side} bar" if style.label else "Off", False)])
 
     def activate(self, *_):
         if self.apply_button.isEnabled():

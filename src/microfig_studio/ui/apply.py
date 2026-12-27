@@ -9,9 +9,9 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from ..calibration import CalibrationProfile
-from ..matching import close, contradictions, fingerprint
+from ..matching import close, contradictions, differences, fingerprint
 from ..rendering import format_length
+from ..shots import copy_size
 
 
 @dataclass(frozen=True, eq=False)
@@ -38,8 +38,8 @@ def mismatch(source, target):
     if (target.info.width, target.info.height) != (source.info.width, source.info.height):
         return "different image size"
     profile, candidate = source.edits.profile, source.edits.candidate
-    proof = CalibrationProfile("Current", "", source.spacing, "Current", fingerprint=fingerprint(source.info))
-    found = contradictions(proof, target.info) or (contradictions(profile, target.info, candidate) if profile else [])
+    found = differences(source.info, target.info) or (
+        contradictions(profile, target.info, candidate) if profile else [])
     return "different " + ", ".join(found) if found else ""
 
 
@@ -55,12 +55,7 @@ def changes(workspace, source, targets, *, size, length, look):
         if size and source.spacing:
             kept = mismatch(source, entry)
             if not kept:
-                candidate = replace(edits.candidate, image=entry.info) if edits.candidate else None
-                if candidate and not edits.profile:
-                    # A measurement copied from another image is not local OME evidence.
-                    candidate = replace(candidate, source="Shared calibration")
-                updated = replace(updated, profile=edits.profile, candidate=candidate, pending=True,
-                                  x=edits.x, y=edits.y, split=edits.split, pixel_unit=edits.pixel_unit)
+                updated = copy_size(edits, updated, entry.info)
         # The hidden inspector gives the same answer as the live one.
         trial = replace(entry)
         workspace.evaluate(trial, updated)
@@ -173,4 +168,5 @@ class ApplyDialog(QDialog):
         for change in self.chosen():
             self.workspace.evaluate(change.entry, change.edits)
             self.workspace.paint_row(change.entry)
+        self.workspace.link()
         super().accept()

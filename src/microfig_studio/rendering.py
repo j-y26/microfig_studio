@@ -2,13 +2,14 @@
 
 from dataclasses import dataclass, replace
 from decimal import Decimal
+from functools import lru_cache
 from math import ceil, isfinite
 from pathlib import Path
 from typing import Literal
 
 import numpy as np
 from PySide6.QtGui import (
-    QColor, QFont, QFontMetricsF, QGuiApplication, QImage, QPainter, QPainterPath,
+    QColor, QFont, QFontDatabase, QFontInfo, QFontMetricsF, QGuiApplication, QImage, QPainter, QPainterPath,
 )
 
 from .calibration import BarGeometry, Calibration
@@ -17,36 +18,42 @@ from .models import Image, ImageInfo
 
 RGBA = tuple[int, int, int, int]
 CORNERS = ("top-left", "top-right", "bottom-left", "bottom-right")
+SIDES = ("above", "below")
+# Style dimensions that follow the size unit.
+LENGTHS = ("thickness", "margin_x", "margin_y", "font_size", "gap", "padding")
+# Typefaces that journals accept, closest to Helvetica first.
+HELVETICA_LIKE = ("Helvetica", "Helvetica Neue", "Arial", "Liberation Sans", "Nimbus Sans")
 
 
 @dataclass(frozen=True)
 class Style:
-    """All distances use the selected sizing mode. Colors are straight 8-bit RGBA."""
+    """Distances are percent of the image width, so a bar looks the same at any pixel count, or source pixels.
+
+    Colors are straight 8-bit RGBA.
+    """
 
     corner: str = "bottom-right"
-    sizing: Literal["pt", "px", "%"] = "pt"
-    panel_mm: float = 50
+    sizing: Literal["%", "px"] = "%"
     thickness: float = 1
-    margin_x: float = 3
-    margin_y: float = 3
+    margin_x: float = 2
+    margin_y: float = 2
     color: RGBA = (255, 255, 255, 255)
     label: bool = False
-    font_size: float = 7
-    font_family: str = "sans-serif"
+    font_size: float = 4.5
+    font_family: str = "Helvetica"
     bold: bool = False
-    gap: float = 1
+    gap: float = 0.7
     background: RGBA | None = None
-    padding: float = 2
+    padding: float = 1.5
+    label_side: Literal["above", "below"] = "above"
 
     def scale(self, width: int) -> float:
-        """Return source pixels per style unit, independent of monitor DPI."""
+        """Return source pixels per style unit."""
         if self.sizing == "px":
             return 1
         if self.sizing == "%":
             return width / 100
-        if self.sizing != "pt" or not isfinite(self.panel_mm) or self.panel_mm <= 0:
-            raise ValueError("Use px, %, or pt with a positive panel width in mm.")
-        return width * 25.4 / (72 * self.panel_mm)
+        raise ValueError("Use % or px.")
 
 
 PUBLICATION_WHITE = Style()
@@ -76,6 +83,27 @@ def format_length(value: float) -> str:
     return number.rstrip("0").rstrip(".") if "." in number else number
 
 
+def font_key(family: str) -> str:
+    """Linux may add the foundry, as in Nimbus Sans [urw]."""
+    return family.split(" [")[0].casefold()
+
+
+@lru_cache(maxsize=1)
+def installed_fonts() -> set[str]:
+    return {font_key(f) for f in QFontDatabase.families()}
+
+
+def font_for(family: str) -> str:
+    """The family itself when installed, otherwise the closest one to Helvetica that is."""
+    installed = installed_fonts()
+    found = next((f for f in (family, *HELVETICA_LIKE) if font_key(f) in installed), None)
+    if found:
+        return found
+    font = QFont(family)
+    font.setStyleHint(QFont.SansSerif)
+    return QFontInfo(font).family()
+
+
 def _color(value: RGBA, channels: int) -> QColor:
     if len(value) != 4 or any(type(c) is not int or not 0 <= c <= 255 for c in value):
         raise ValueError("Provide four integer RGBA components from 0 to 255.")
@@ -89,8 +117,8 @@ def render(calibration: Calibration, length: float, unit: str = "µm",
     """Rasterize only the annotation. No specimen samples enter this function."""
     info = calibration.effective.image
     bar = calibration.horizontal_bar(length, unit)
-    if style.corner not in CORNERS:
-        raise ValueError("Choose a valid corner.")
+    if style.corner not in CORNERS or style.label_side not in SIDES:
+        raise ValueError("Choose a valid corner and label position.")
     color = _color(style.color, info.channels)
     if not color.alpha():
         raise ValueError("The bar must be visible.")
@@ -107,7 +135,7 @@ def render(calibration: Calibration, length: float, unit: str = "µm",
     background = _color(style.background, info.channels) if style.background is not None else None
     pad = px(style.padding) if background and background.alpha() else 0
 
-    # Use the glyph tops but the font's descent, so labels in nm, µm and mm
+    # Use the glyph tops but the font's descent, so labels in every unit
     # sit at the same height. A hidden label reserves no gap or text space.
     path = QPainterPath()
     text_width = text_height = gap = 0
@@ -117,9 +145,7 @@ def render(calibration: Calibration, length: float, unit: str = "µm",
         size = px(style.font_size, required=True)
         if size > 32767:
             raise ValueError("Font size exceeds the supported rendering range.")
-        font = QFont(style.font_family)
-        # "sans-serif" is an alias on Linux only. Ask for a sans-serif fallback.
-        font.setStyleHint(QFont.SansSerif)
+        font = QFont(font_for(style.font_family))
         font.setPixelSize(size)
         font.setBold(style.bold)
         symbol = "µm" if unit in ("um", "μm") else unit
@@ -142,17 +168,20 @@ def render(calibration: Calibration, length: float, unit: str = "µm",
     # shift it inward rather than past the margin when it is wider.
     inner = width - 2 * pad
     bar_x = 0 if style.corner.endswith("left") else inner - bar.width_px
+    below = style.label and style.label_side == "below"
+    bar_y = pad if below else height - pad - thickness
+    text_y = pad + thickness + gap if below else pad
 
     rgba = np.zeros((height, width, 4), dtype=np.uint8)
     patch = QImage(rgba.data, width, height, width * 4, QImage.Format_RGBA8888)
     with QPainter(patch) as painter:
         if background and background.alpha():
             painter.fillRect(0, 0, width, height, background)
-        painter.fillRect(pad + bar_x, height - pad - thickness, bar.width_px, thickness, color)
+        painter.fillRect(pad + bar_x, bar_y, bar.width_px, thickness, color)
         if style.label:
             left = bar_x + (bar.width_px - bounds.width()) / 2
             left = min(max(left, 0), inner - bounds.width())
-            path.translate(pad + left - bounds.left(), pad - bounds.top())
+            path.translate(pad + left - bounds.left(), text_y - bounds.top())
             painter.setRenderHint(QPainter.Antialiasing)
             painter.fillPath(path, color)
     rgba.flags.writeable = False

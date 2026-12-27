@@ -10,7 +10,7 @@ from uuid import uuid4
 from .models import ImageInfo
 
 # Accept both Unicode micro characters and an ASCII keyboard equivalent.
-_UM = {"nm": 0.001, "µm": 1, "μm": 1, "um": 1, "mm": 1000}
+_UM = {"nm": 0.001, "µm": 1, "μm": 1, "um": 1, "mm": 1000, "cm": 10000}
 History = Literal["unchanged", "crop", "resize", "crop_resize"]
 Size = tuple[int, int]  # width, height in source pixels
 
@@ -44,7 +44,7 @@ def _size(size: Size) -> None:
 def convert_length(value: float, unit: str, to: str = "µm") -> float:
     """Convert positive physical lengths or spacings, defaulting to micrometres."""
     if unit not in _UM or to not in _UM:
-        raise ValueError("Use nm, µm or mm.")
+        raise ValueError("Use nm, µm, mm or cm.")
     value = _positive(value, "Length")
     # Decimal inputs such as 150 nm and 0.15 µm should give identical ties.
     return _scaled(value, _UM[unit], _UM[to])

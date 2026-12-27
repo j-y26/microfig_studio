@@ -3,7 +3,7 @@
 from math import floor, isfinite, log10
 
 from PySide6.QtCore import QSize, Signal, QSignalBlocker, Qt
-from PySide6.QtGui import QColor, QFontDatabase
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractSpinBox, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDoubleSpinBox,
     QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget,
@@ -11,7 +11,9 @@ from PySide6.QtWidgets import (
 
 from ..calibration import Calibration, Candidate, Spacing, convert_length
 from ..matching import contradictions
-from ..rendering import CORNERS, PUBLICATION_WHITE, Style, format_length, render
+from ..rendering import (
+    CORNERS, LENGTHS, PUBLICATION_WHITE, SIDES, Style, font_for, font_key, format_length, installed_fonts, render,
+)
 from .theme import icon
 
 
@@ -24,20 +26,25 @@ def suggested_length(field_um: float) -> float:
     return min((float(f"{n}e{power}") for n in (1, 2, 5, 10)), key=lambda v: abs(v - target))
 
 
-# Style dimensions that follow the selected size unit. Panel width is always mm.
-LENGTHS = ("thickness", "margin_x", "margin_y", "font_size", "gap", "padding")
 # Decimals and keyboard step for each size unit.
-PRECISION = {"pt": (2, 0.25), "px": (2, 1), "%": (3, 0.1)}
+PRECISION = {"%": (4, 0.1), "px": (2, 1)}
 WHITE, BLACK, BACKGROUND = (255, 255, 255, 255), (0, 0, 0, 255), (0, 0, 0, 160)
-# Common sans-serif typefaces, offered only when installed.
-FONTS = ("Arial", "Helvetica", "Helvetica Neue", "Liberation Sans", "DejaVu Sans",
-         "Noto Sans", "Segoe UI", "Calibri", "Verdana", "Roboto", "Open Sans", "Inter")
+# Common sans-serif typefaces. Only the first is offered without being installed.
+FONTS = ("Helvetica", "Arial", "Helvetica Neue", "Liberation Sans", "Nimbus Sans", "DejaVu Sans", "Noto Sans",
+         "Segoe UI", "Calibri", "Verdana", "Roboto", "Open Sans", "Inter")
 
 
 def choices(items):
     combo = QComboBox()
     combo.addItems(items)
     return combo
+
+
+class SizeBox(QDoubleSpinBox):
+    """Hide the trailing zeros that exact conversions between units would need."""
+
+    def textFromValue(self, value):
+        return format_length(round(value, self.decimals()))
 
 
 def field(placeholder):
@@ -453,7 +460,7 @@ class ScaleBarEditor(QWidget):
         self.candidate = None
         self.annotation = None
         self.unit = "µm"
-        self.size_unit = "pt"
+        self.size_unit = Style().sizing
         self.updating = False
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -466,7 +473,8 @@ class ScaleBarEditor(QWidget):
         row = QHBoxLayout()
         self.length = field("Auto")
         self.length.setToolTip("Clear to suggest a round length from the field width.")
-        self.units = choices(["µm", "nm", "mm"])
+        self.units = choices(["nm", "µm", "mm", "cm"])
+        self.units.setCurrentText("µm")
         row.addWidget(QLabel("Length"))
         row.addWidget(self.length, 1)
         row.addWidget(self.units)
@@ -480,20 +488,17 @@ class ScaleBarEditor(QWidget):
         heading.addWidget(QLabel("Appearance", objectName="heading"))
         heading.addStretch()
         self.reset_button = QPushButton("Reset", objectName="disclosure")
-        self.reset_button.setToolTip("Restore the default appearance. Keeps size units and panel width.")
+        self.reset_button.setToolTip("Restore the default appearance. Keeps size units.")
         heading.addWidget(self.reset_button)
         layout.addLayout(heading)
 
         self.sizes = {}
-        for key in ("panel_mm", *LENGTHS):
-            spin = QDoubleSpinBox()
+        for key in LENGTHS:
+            spin = SizeBox()
             spin.setButtonSymbols(QAbstractSpinBox.NoButtons)
             spin.setRange(0, 100000)
             spin.setValue(getattr(Style(), key))
             self.sizes[key] = spin
-        self.sizes["panel_mm"].setRange(1, 10000)
-        self.sizes["panel_mm"].setSuffix(" mm")
-        self.sizes["panel_mm"].setToolTip("Printed width of this image panel, used by pt sizes")
 
         self.main = QFormLayout()
         self.main.setVerticalSpacing(12)
@@ -509,6 +514,14 @@ class ScaleBarEditor(QWidget):
         self.main.addRow("Thickness", self.sizes["thickness"])
         self.main.addRow(self.label)
         self.main.addRow("Text size", self.sizes["font_size"])
+        self.family = choices([name for i, name in enumerate(FONTS) if not i or font_key(name) in installed_fonts()])
+        self.main.addRow("Typeface", self.family)
+        self.font_note = QLabel(objectName="warning")
+        self.font_note.setTextFormat(Qt.PlainText)
+        self.font_note.setWordWrap(True)
+        self.main.addRow(self.font_note)
+        self.side = choices([f"{side.capitalize()} the bar" for side in SIDES])
+        self.main.addRow("Label", self.side)
         self.main.addRow(self.backdrop, self.back_color)
         layout.addLayout(self.main)
 
@@ -522,20 +535,17 @@ class ScaleBarEditor(QWidget):
         layout.addWidget(self.options)
         self.form = form = QFormLayout(self.options)
         form.setContentsMargins(0, 0, 0, 0)
-        self.sizing = choices(["pt", "px", "%"])
-        self.sizing.setToolTip("Points at panel width, source pixels, or percent of image width")
-        available = set(QFontDatabase.families())
-        self.family = choices(["Default", *[name for name in FONTS if name in available]])
+        self.sizing = choices(["%", "px"])
+        self.sizing.setToolTip("% of the image width looks the same at 512, 1024 or 2048 pixels.\n"
+                               "px is an exact count, so the bar looks thicker on smaller images.")
         self.bold = QCheckBox("Bold label")
         form.addRow("Size units", self.sizing)
-        form.addRow("Panel width", self.sizes["panel_mm"])
         form.addRow("X margin", self.sizes["margin_x"])
         form.addRow("Y margin", self.sizes["margin_y"])
         form.addRow("Label gap", self.sizes["gap"])
-        form.addRow("Typeface", self.family)
         form.addRow(self.bold)
         form.addRow("Padding", self.sizes["padding"])
-        self.show_size_unit("pt")
+        self.show_size_unit(self.size_unit)
 
         self.length.textChanged.connect(self.refresh)
         self.visible_bar.toggled.connect(self.refresh)
@@ -546,7 +556,8 @@ class ScaleBarEditor(QWidget):
             control.toggled.connect(self.style_changed)
         for widget in (self.color, self.back_color, self.corner):
             widget.changed.connect(self.style_changed)
-        self.family.currentIndexChanged.connect(self.style_changed)
+        for combo in (self.family, self.side):
+            combo.currentIndexChanged.connect(self.style_changed)
         for spin in self.sizes.values():
             spin.valueChanged.connect(self.style_changed)
 
@@ -578,7 +589,7 @@ class ScaleBarEditor(QWidget):
         self.refresh()
 
     def px_per_unit(self, unit):
-        return Style(sizing=unit, panel_mm=self.sizes["panel_mm"].value()).scale(self.info.width)
+        return Style(sizing=unit).scale(self.info.width)
 
     def show_size_unit(self, unit):
         decimals, step = PRECISION[unit]
@@ -586,7 +597,6 @@ class ScaleBarEditor(QWidget):
             self.sizes[key].setDecimals(decimals)
             self.sizes[key].setSingleStep(step)
             self.sizes[key].setSuffix(f" {unit}")
-        self.form.setRowVisible(self.sizes["panel_mm"], unit == "pt")
 
     def set_sizes(self, values, unit):
         """Show dimensions given in one unit, converted to the selected size unit."""
@@ -621,9 +631,16 @@ class ScaleBarEditor(QWidget):
         self.label.setChecked(style.label)
         self.bold.setChecked(style.bold)
         self.backdrop.setChecked(style.background is not None)
-        self.family.setCurrentIndex(max(0, self.family.findText(style.font_family)))
+        self.show_font(style.font_family)
+        self.side.setCurrentIndex(SIDES.index(style.label_side))
         self.updating = False
         self.refresh()
+
+    def show_font(self, family):
+        """Keep the name of a missing font, so the look is right again where it is installed."""
+        if self.family.findText(family) < 0:
+            self.family.addItem(family)
+        self.family.setCurrentIndex(self.family.findText(family))
 
     def apply_preset(self, preset):
         """Apply the look, and the bar length only when the preset defines one."""
@@ -636,7 +653,7 @@ class ScaleBarEditor(QWidget):
 
     def reset_style(self):
         # Apply the controls as one change so intermediate sizes cannot render.
-        # Size unit and panel width describe the figure layout, so they stay.
+        # The size unit is a way of working, so it stays.
         self.updating = True
         default = PUBLICATION_WHITE
         self.color.set_rgba(default.color)
@@ -645,7 +662,8 @@ class ScaleBarEditor(QWidget):
         self.label.setChecked(default.label)
         self.bold.setChecked(default.bold)
         self.backdrop.setChecked(False)
-        self.family.setCurrentIndex(0)
+        self.show_font(default.font_family)
+        self.side.setCurrentIndex(SIDES.index(default.label_side))
         self.set_sizes({key: getattr(default, key) for key in LENGTHS}, default.sizing)
         self.updating = False
         self.refresh()
@@ -658,7 +676,7 @@ class ScaleBarEditor(QWidget):
         return Style(
             corner=CORNERS[self.corner.index()], sizing=self.sizing.currentText(),
             color=self.color.rgba(), label=self.label.isChecked(), bold=self.bold.isChecked(),
-            font_family=self.family.currentText() if self.family.currentIndex() else Style().font_family,
+            font_family=self.family.currentText(), label_side=SIDES[self.side.currentIndex()],
             background=self.back_color.rgba() if self.backdrop.isChecked() else None,
             **{key: spin.value() for key, spin in self.sizes.items()},
         )
@@ -668,8 +686,12 @@ class ScaleBarEditor(QWidget):
             return
         # Hide settings that cannot affect the current bar.
         labeled, backdrop = self.label.isChecked(), self.backdrop.isChecked()
-        self.main.setRowVisible(self.sizes["font_size"], labeled)
-        for widget in (self.sizes["gap"], self.family, self.bold):
+        wanted, used = self.family.currentText(), font_for(self.family.currentText())
+        self.font_note.setText(f"{wanted} is not installed. Using {used}." if font_key(used) != font_key(wanted) else "")
+        for widget in (self.sizes["font_size"], self.family, self.side):
+            self.main.setRowVisible(widget, labeled)
+        self.main.setRowVisible(self.font_note, labeled and bool(self.font_note.text()))
+        for widget in (self.sizes["gap"], self.bold):
             self.form.setRowVisible(widget, labeled)
         self.form.setRowVisible(self.sizes["padding"], backdrop)
         self.back_color.setVisible(backdrop)

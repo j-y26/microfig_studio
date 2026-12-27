@@ -12,7 +12,7 @@ from PySide6.QtCore import QIODevice, QSaveFile
 from .calibration import CalibrationProfile, Fingerprint, Spacing, convert_length
 from .image_io import COMPRESSION
 from .naming import Options
-from .rendering import CORNERS, Style
+from .rendering import CORNERS, LENGTHS, SIDES, Style
 
 VERSION = 1
 
@@ -104,7 +104,26 @@ class Settings:
         return result
 
 
-def _style(data):
+def _convert_points(data, *, session):
+    """Looks were once given in points on a panel of known width. Percent of the width renders the same."""
+    panel = data.pop("panel_mm")
+    if type(panel) not in (int, float) or not 1 <= panel <= 10000:
+        raise ValueError("Invalid panel width.")
+    if data["font_family"] == "sans-serif":
+        data["font_family"] = Style().font_family
+    if data["sizing"] != "pt":
+        return
+    data["sizing"] = "%"
+    former = dict(thickness=1, margin_x=3, margin_y=3, font_size=7, gap=1, padding=2)
+    # Sizes nobody changed follow the new default. A saved preset is always a choice.
+    untouched = session and panel == 50 and all(data[k] == v for k, v in former.items())
+    for key in LENGTHS:
+        data[key] = getattr(Style(), key) if untouched else data[key] * 2540 / (72 * panel)
+
+
+def _style(data, *, session=False):
+    if "panel_mm" in data:
+        _convert_points(data, session=session)
     # Reject values that Qt would silently clamp or reinterpret on import.
     for key in ("color", "background"):
         if key == "background" and data.get(key) is None:
@@ -115,17 +134,17 @@ def _style(data):
             raise ValueError("Invalid RGBA color.")
         data[key] = tuple(rgba)
     style = Style(**data)
-    if (style.sizing not in ("pt", "px", "%") or style.corner not in CORNERS
+    if (style.sizing not in ("%", "px") or style.corner not in CORNERS or style.label_side not in SIDES
             or type(style.label) is not bool or type(style.bold) is not bool
             or not isinstance(style.font_family, str) or not style.font_family.strip()
             or not style.color[3]):
         raise ValueError("Invalid appearance settings.")
-    for key in ("panel_mm", "thickness", "margin_x", "margin_y", "font_size", "gap", "padding"):
+    for key in LENGTHS:
         value = getattr(style, key)
         if type(value) not in (int, float) or not isfinite(value) or not 0 <= value <= 100000:
             raise ValueError(f"Invalid {key}.")
-    if not 1 <= style.panel_mm <= 10000 or not style.thickness or (style.label and not style.font_size):
-        raise ValueError("Invalid panel, bar or text size.")
+    if not style.thickness or (style.label and not style.font_size):
+        raise ValueError("Invalid bar or text size.")
     return style
 
 
@@ -188,7 +207,7 @@ def decode(raw: bytes) -> Settings:
             raise ValueError("Invalid archive list.")
         data["archived"] = tuple(data["archived"])
         if "appearance" in data:
-            data["appearance"] = _style(data["appearance"])
+            data["appearance"] = _style(data["appearance"], session=True)
         if "export" in data:
             data["export"] = _export(data["export"])
         settings = Settings(**data)

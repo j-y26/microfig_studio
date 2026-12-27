@@ -12,9 +12,10 @@ from PySide6.QtWidgets import (
 
 from ..calibration import CalibrationProfile, Candidate, Spacing
 from ..image_io import load_image
-from ..matching import find
+from ..matching import find, fingerprint
 from ..models import ImageInfo
 from ..rendering import Annotation, Style
+from ..shots import copy_size, follow, group, links, member_name, shot_name, size_key
 from .apply import ApplyDialog
 from .editor import CalibrationEditor, ScaleBarEditor
 from .export import ExportDialog, report_dialog
@@ -66,6 +67,14 @@ class Edits:
 
 
 @dataclass(eq=False)
+class Shot:
+    """Images that share settings. Its members are the entries that refer to it."""
+    expanded: bool = True
+    selected: bool = False
+    row: QTreeWidgetItem = field(default=None, repr=False)
+
+
+@dataclass(eq=False)
 class Entry:
     info: ImageInfo
     version: tuple
@@ -79,6 +88,9 @@ class Entry:
     limits: tuple | None = None
     depth: int = 16
     icon: QIcon = field(default=None, repr=False)
+    shot: Shot | None = None
+    alone: bool = False  # Taken out of a group by hand
+    row: QTreeWidgetItem = field(default=None, repr=False)
 
     @property
     def changed(self):
@@ -97,6 +109,25 @@ class Entry:
             raise ValueError("The file changed on disk. Open it again to use the new version.")
 
 
+class ImageList(QTreeWidget):
+    """The arrow of a shot folds it without changing the selection."""
+
+    def fold(self, event):
+        row = self.itemAt(event.position().toPoint())
+        if event.button() != Qt.LeftButton or not row or not row.childCount() or event.position().x() >= 26:
+            return False
+        row.setExpanded(not row.isExpanded())
+        return True
+
+    def mousePressEvent(self, event):
+        if not self.fold(event):
+            super().mousePressEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if not self.fold(event):
+            super().mouseDoubleClickEvent(event)
+
+
 class Workspace(QWidget):
     def __init__(self, window):
         super().__init__(objectName="images")
@@ -104,15 +135,16 @@ class Workspace(QWidget):
         self.entries = []
         self.current = None
         self.busy = False
-        self.setFixedWidth(232)
+        self.linked = {}  # What each member of the current shot shares with the current image
+        self.setFixedWidth(244)
         layout = QVBoxLayout(self)
         self.title = QLabel("Images", objectName="heading")
         layout.addWidget(self.title)
-        self.rows = QTreeWidget()
+        self.rows = ImageList()
         self.rows.setColumnCount(2)
         self.rows.setHeaderHidden(True)
         self.rows.setRootIsDecorated(False)
-        self.rows.setIndentation(0)
+        self.rows.setIndentation(12)
         self.rows.header().setStretchLastSection(False)
         self.rows.header().setSectionResizeMode(0, QHeaderView.Stretch)
         self.rows.header().setSectionResizeMode(1, QHeaderView.Fixed)
@@ -125,7 +157,9 @@ class Workspace(QWidget):
         self.rows.setContextMenuPolicy(Qt.CustomContextMenu)
         self.rows.customContextMenuRequested.connect(self.show_menu)
         self.rows.currentItemChanged.connect(self.row_changed)
-        self.rows.itemSelectionChanged.connect(self.update_actions)
+        self.rows.itemSelectionChanged.connect(self.select_shots)
+        self.rows.itemExpanded.connect(self.folded)
+        self.rows.itemCollapsed.connect(self.folded)
         layout.addWidget(self.rows)
         self.apply_button = QPushButton("Apply to all…", objectName="action")
         self.apply_button.setToolTip("Copy settings from the current image. Shows every change first.")
@@ -212,40 +246,140 @@ class Workspace(QWidget):
             QMessageBox.warning(self.owner, "Cannot open TIFF", "\n".join(errors))
         if not loaded:
             return False
-        for entry in loaded:
-            self.add_row(entry)
-        self.update_actions()
+        self.entries += loaded
+        for infos in group([e.info for e in self.entries if not e.alone]):
+            members = [e for e in self.entries if e.info in infos]
+            if any(e in loaded for e in members):
+                shot = next((e.shot for e in members if e.shot), None) or Shot()
+                for entry in members:
+                    entry.shot = entry.shot or shot
+                self.fill_size([e for e in loaded if e.shot is shot], [e for e in self.members(shot) if e not in loaded])
+        self.arrange()
         # A single new image is already decoded. Never hold more than one.
         done = self.select(loaded[0], image if len(new) == 1 else None)
         self.owner.viewer.setFocus()
         return done
 
-    def add_row(self, entry):
-        self.entries.append(entry)
+    def fill_size(self, new, known):
+        """Give later channels the pixel size of their shot, if all its images agree on one."""
+        if not known or not all(e.spacing for e in known) or len({size_key(e.edits) for e in known}) > 1:
+            return
+        for entry in new:
+            if size_key(entry.edits) is None and fingerprint(entry.info).sampling is None:
+                self.evaluate(entry, copy_size(known[0].edits, entry.edits, entry.info))
+                entry.saved = entry.edits  # Like a matching profile, this is how the image opened
+
+    def members(self, shot):
+        return [e for e in self.entries if e.shot is shot] if shot else []
+
+    def arrange(self):
+        """Rebuild the list with each shot in one piece, keeping the opening order otherwise."""
+        chosen, position = self.selected(), self.rows.verticalScrollBar().value()
+        for entry in self.entries:
+            if len(self.members(entry.shot)) < 2:
+                entry.shot = None
+        ordered = []
+        for entry in self.entries:
+            ordered += [e for e in self.members(entry.shot) or [entry] if e not in ordered]
+        self.entries[:] = ordered
+        with QSignalBlocker(self.rows):
+            self.rows.clear()
+            for shot in dict.fromkeys(e.shot for e in ordered if e.shot):
+                shot.row, shot.selected = None, False
+            for entry in ordered:
+                shot = entry.shot
+                if shot and shot.row is None:
+                    shot.row = self.add_row(None, lambda shot=shot: self.members(shot), "Close these images")
+                    shot.row.setExpanded(shot.expanded)
+                entry.row = self.add_row(shot and shot.row, lambda entry=entry: [entry],
+                                         "Close image (Ctrl+W closes the current one)", entry)
+            for entry in chosen:
+                if entry.row and entry in self.entries:
+                    entry.row.setSelected(True)
+            if self.current:
+                self.rows.setCurrentItem(self.current.row, 0, QItemSelectionModel.NoUpdate)
+                if self.current.shot:
+                    self.current.shot.row.setExpanded(self.current.shot.expanded)
+        for entry in self.entries:
+            self.paint_row(entry)
+        self.rows.verticalScrollBar().setValue(position)
+        self.select_shots()
+        self.link()
+
+    def add_row(self, parent, images, tip, entry=None):
         # The tree may measure only the narrow close column, so give both the
         # height of the thumbnail and two lines of text.
         row = QTreeWidgetItem()
-        row.setIcon(0, entry.icon)
-        lines = 2 * self.rows.fontMetrics().lineSpacing()
+        lines = self.rows.fontMetrics().lineSpacing()
+        if entry:
+            row.setIcon(0, entry.icon)
+            lines = max(2 * lines, self.rows.iconSize().height())
         for column in (0, 1):
-            row.setSizeHint(column, QSize(0, max(lines, self.rows.iconSize().height()) + 16))
-        with QSignalBlocker(self.rows):
-            self.rows.addTopLevelItem(row)
+            row.setSizeHint(column, QSize(0, lines + 16))
+        parent.addChild(row) if parent else self.rows.addTopLevelItem(row)
         close = QPushButton("×", objectName="close")
         close.setFixedSize(22, 22)
         close.setFocusPolicy(Qt.NoFocus)
-        close.setToolTip("Close image (Ctrl+W closes the current one)")
-        close.setAccessibleName(f"Close {entry.info.path.name}")
+        close.setToolTip(tip)
+        close.setAccessibleName(f"Close {entry.info.path.name}" if entry else tip)
         # Wait until the click is handled before the button itself is deleted.
-        close.clicked.connect(lambda: self.close_entries([entry]), Qt.QueuedConnection)
+        close.clicked.connect(lambda: self.close_entries(images()), Qt.QueuedConnection)
         self.rows.setItemWidget(row, 1, close)
-        self.paint_row(entry)
+        return row
 
-    def row(self, entry):
-        return self.rows.topLevelItem(self.entries.index(entry))
+    def shots(self):
+        return list(dict.fromkeys(e.shot for e in self.entries if e.shot))
+
+    def folded(self, row):
+        for shot in self.shots():
+            if shot.row is row:
+                shot.expanded = row.isExpanded()
+                self.paint_shot(shot)
 
     def selected(self):
-        return [e for e in self.entries if self.row(e).isSelected()]
+        return [e for e in self.entries if e.row and e.row.isSelected()]
+
+    def select_shots(self):
+        """A shot's row stands for all its images, and is selected exactly when they all are."""
+        with QSignalBlocker(self.rows):
+            for shot in self.shots():
+                rows = [e.row for e in self.members(shot)]
+                chosen = [row.isSelected() for row in rows]
+                marked, before = shot.row.isSelected(), shot.selected
+                if marked and not (before and any(chosen)) or before and not marked and all(chosen):
+                    # The shot's own row was clicked, so its images follow.
+                    for row in rows:
+                        row.setSelected(marked)
+                else:
+                    shot.row.setSelected(all(chosen))
+                shot.selected = shot.row.isSelected()
+        self.update_actions()
+
+    def join(self, entries):
+        """Group images by hand. Existing settings stay, later changes to equal ones are shared."""
+        shot = Shot()
+        for entry in entries:
+            entry.shot, entry.alone = shot, False
+        self.arrange()
+
+    def take_out(self, entries):
+        for entry in entries:
+            entry.shot, entry.alone = None, True
+        self.arrange()
+
+    def link(self):
+        """Settle now what is shared, so numbers passed while typing cannot link images by chance."""
+        self.capture()
+        source = self.current
+        self.linked = {e: links(source.edits, e.edits, source.info, e.info)
+                       for e in self.members(source.shot) if e is not source} if source else {}
+
+    def share(self):
+        for entry, linked in self.linked.items():
+            edits = follow(self.current.edits, entry.edits, linked, entry.info)
+            if edits != entry.edits:
+                self.evaluate(entry, edits)
+                self.paint_row(entry)
 
     def targets(self):
         """Several selected images, or every image when only the current one is selected."""
@@ -273,18 +407,37 @@ class Workspace(QWidget):
         return entry.reason
 
     def paint_row(self, entry):
-        row = self.row(entry)
         ready, state = bool(entry.patch), self.state(entry)
-        color = "#73e3cc" if ready and entry.result != "Failed" else "#f1be75"
-        metrics = self.rows.fontMetrics()
+        metrics, name = self.rows.fontMetrics(), entry.info.path.name
+        if entry.shot:
+            stem = entry.info.path.stem
+            channel = member_name(stem, self.shot_name(entry.shot))
+            name = name if channel == stem else channel
 
         def short(text):
-            return metrics.elidedText(text, Qt.ElideMiddle, 108)
+            return metrics.elidedText(text, Qt.ElideMiddle, 104 if entry.shot else 108)
 
-        row.setText(0, short(entry.info.path.name) + "\n" + short(state) + (" •" if entry.changed else ""))
+        entry.row.setText(0, short(name) + "\n" + short(state) + (" •" if entry.changed else ""))
         note = "\nSettings changed since the last export" if entry.changed else ""
-        row.setToolTip(0, f"{entry.info.path}\n{state}{note}")
-        row.setForeground(0, QColor(color))
+        entry.row.setToolTip(0, f"{entry.info.path}\n{state}{note}")
+        entry.row.setForeground(0, QColor("#73e3cc" if ready and entry.result != "Failed" else "#f1be75"))
+        if entry.shot:
+            self.paint_shot(entry.shot)
+
+    def shot_name(self, shot):
+        return shot_name([e.info.path.stem for e in self.members(shot)])
+
+    def paint_shot(self, shot):
+        """Keep problems and changes visible while the shot is folded."""
+        members = self.members(shot)
+        name = self.rows.fontMetrics().elidedText(self.shot_name(shot), Qt.ElideMiddle, 72)
+        text = f"{'▾' if shot.row.isExpanded() else '▸'}  {name} · {len(members)} images"
+        shot.row.setText(0, text + (" •" if any(e.changed for e in members) else ""))
+        ready = sum(bool(e.patch) for e in members)
+        shot.row.setToolTip(0, f"{self.shot_name(shot)}\n{ready} of {len(members)} ready\n"
+                               "Changes to settings that were equal are shared. Color stays with each image.")
+        good = all(e.patch and e.result != "Failed" for e in members)
+        shot.row.setForeground(0, QColor("#73e3cc" if good else "#f1be75"))
 
     def show_menu(self, position):
         chosen = self.selected()
@@ -298,27 +451,49 @@ class Workspace(QWidget):
         if others:
             menu.addAction("Close others", lambda: self.close_entries(others))
         menu.addSeparator()
+        shots = {e.shot for e in chosen}
+        if len(chosen) > 1 and (len(shots) > 1 or None in shots):
+            same = len({(e.info.width, e.info.height) for e in chosen}) == 1
+            menu.addAction("Group" if same else "Group (image sizes differ)",
+                           lambda: self.join(chosen)).setEnabled(same)
+        grouped = [e for e in chosen if e.shot]
+        if grouped:
+            whole = all(set(self.members(shot)) <= set(chosen) for shot in shots if shot)
+            menu.addAction("Ungroup" if whole else "Take out of group", lambda: self.take_out(grouped))
+        menu.addSeparator()
         menu.addAction("Reset to opening settings", lambda: self.reset(chosen))
         menu.popup(self.rows.viewport().mapToGlobal(position))
 
     def capture(self):
         if self.current and not self.busy:
             entry = self.current
+            before = entry.edits
             entry.capture(self.owner.calibration, self.owner.editor)
             entry.limits, entry.depth = self.owner.limits, self.owner.depth
             self.paint_row(entry)
+            if entry.edits != before:
+                self.share()
 
     def row_changed(self, row, _=None):
-        if row:
-            self.activate(self.entries[self.rows.indexOfTopLevelItem(row)])
+        """A shot shows its first image, unless one of its images is already on screen."""
+        for entry in self.entries:
+            if entry.row is row:
+                self.activate(entry)
+                return
+            if entry.shot and entry.shot.row is row:
+                if self.current not in self.members(entry.shot):
+                    self.activate(entry)
+                return
 
     def select(self, entry, image=None):
         """Make one image current and the only one selected."""
         if not self.activate(entry, image):
             return False
+        if entry.shot:
+            entry.shot.row.setExpanded(True)
         with QSignalBlocker(self.rows):
-            self.rows.setCurrentItem(self.row(entry), 0, QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows)
-        self.update_actions()
+            self.rows.setCurrentItem(entry.row, 0, QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows)
+        self.select_shots()
         return True
 
     def activate(self, entry, image=None):
@@ -331,12 +506,13 @@ class Workspace(QWidget):
         finally:
             self.busy = False
         if shown:
-            self.current = entry
+            self.current, self.linked = entry, {}
             self.owner.update_annotation()
+            self.link()
         elif self.current:
             with QSignalBlocker(self.rows):
-                self.rows.setCurrentItem(self.row(self.current))
-            self.update_actions()
+                self.rows.setCurrentItem(self.current.row)
+            self.select_shots()
         return shown
 
     def ask_unexported(self, changed):
@@ -390,10 +566,8 @@ class Workspace(QWidget):
             following = [e for e in self.entries[position:] if e in kept]
             following += [e for e in reversed(self.entries[:position]) if e in kept]
             self.current = None
-        with QSignalBlocker(self.rows):
-            for entry in entries:
-                self.rows.takeTopLevelItem(self.entries.index(entry))
-                self.entries.remove(entry)
+        self.entries[:] = kept
+        self.arrange()
         if self.current is None and not any(self.select(e) for e in following):
             with QSignalBlocker(self.rows):
                 self.rows.setCurrentItem(None)
@@ -411,6 +585,7 @@ class Workspace(QWidget):
             self.evaluate(entry)
             self.paint_row(entry)
             self.reload(entry)
+        self.link()
 
     def reload(self, entry):
         """Show settings that were changed from outside the inspector."""
@@ -438,3 +613,4 @@ class Workspace(QWidget):
                     entry.saved = entry.edits
                 self.reload(entry)
             self.paint_row(entry)
+        self.link()

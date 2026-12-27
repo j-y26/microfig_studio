@@ -78,18 +78,23 @@ temporarily pause the interface.
    µm/px or mm/px. Switching the unit converts the entry. One value applies
    to both X and Y. Tick **Non-square pixels** only if they differ, then enter
    X and Y separately. The horizontal bar always uses X.
-3. Click **Edit scale bar** or the ruler. Enter a length in nm, µm or mm.
+3. Click **Edit scale bar** or the ruler. Enter a length in nm, µm, mm or cm.
    Switching units converts an explicit length.
    Clear the field to suggest a round length (1, 2 or 5 times a power of ten)
    nearest 17.5% of the field width. Review the actual raster length in µm.
 4. Pick a color, corner and thickness, and optionally a length label with its
-   text size and a background. **…** opens a custom color with opacity. On a
-   grayscale image a custom color becomes the matching gray. **Advanced** sets
-   size units, margins, label gap, typeface, bold and background padding, and
-   shows only settings that affect the current bar. Size units apply to all
-   numeric style dimensions except panel width, which is always in mm and only
-   applies to pt. Changing size units converts the values, so the bar looks the
-   same. **Reset** restores the default look but keeps size units and panel width.
+   text size, typeface and place above or below the bar. **…** opens a custom
+   color with opacity. On a grayscale image a custom color becomes the matching
+   gray. **Advanced** sets size units, margins, label gap, bold and background
+   padding, and shows only settings that affect the current bar. **Reset**
+   restores the default look but keeps the size units.
+   - Sizes are **%** of the image width, so bar and text look the same at 512, 1024
+     or 2048 pixels when the images are shown equally wide. Whole source pixels
+     are drawn, so the height is exact to half a pixel. **px** is an exact count
+     instead, and looks thicker on smaller images. Switching converts the values.
+   - The default typeface is Helvetica. If a typeface is not installed, the inspector names
+     the substitute. Its name stays in the preset for computers that have it.
+   - Looks saved in points by earlier versions are converted to % and render the same.
 5. Toggle **Show scale bar** to compare with the original. A hidden or invalid
    bar disables export.
 6. Choose **Export** and check the name. See [Export](#export) below.
@@ -111,6 +116,25 @@ toolbar to hide or show it.
   applies itself and the display range do not count as changes.
 - **Close** with ×, Ctrl+W or the right-click menu. Images with unexported changes ask once
   whether to export, discard or cancel. Quitting asks the same. Edits are not kept after quitting.
+
+### Shots
+
+Channels of one shot and their merge appear as a group, such as `20X · 4 images`. Files are grouped
+when they share a folder, image size and the start of their name, and nothing recorded in them
+differs. The last word can be anything: `20X_DAPI`, `20X_my stain` and `20X_Merged` belong together.
+A last part that is only a number or magnification (`001`, `20x`) keeps files apart.
+
+- Click the arrow to fold a group. Click its name to select all its images.
+- **Settings are shared inside a group.** Changing the pixel size, bar length or look of one image
+  changes the others that had the same value. Values you set differently stay. Colors and
+  **Show scale bar** belong to each image.
+- An image whose OME pixel size conflicts still needs its own confirmation.
+- A file opened later joins its group. It takes the pixel size if the file records none and all
+  images of the group agree. Use **Apply to…** for bar length and look.
+- Right-click to **Group** any images of equal size, **Ungroup**, or **Take out of group**. Settings stay.
+  Groups last until the images are closed.
+
+### Apply and export
 
 To treat several images together, select them with Ctrl/Cmd or Shift. With one image selected
 the two buttons below the list cover all open images. Their text says which applies.
@@ -275,7 +299,7 @@ print(bar.width_px, bar.effective_um)  # 308 pixels, 50.05 µm
 ```
 
 - Spacing uses µm per pixel. Use `convert_length(value, unit)` to normalize
-  nm, µm or mm. A missing Y remains unknown. Horizontal bars use only X.
+  nm, µm, mm or cm. A missing Y remains unknown. Horizontal bars use only X.
 - For a known physical field use `Spacing.from_field(info, width, height, unit)`.
   For a verified fixed setup use `CalibrationProfile.for_image` on a profile
   instance and explicitly confirm the image history.
@@ -319,11 +343,11 @@ tiff, png = export(image, annotation, "exports/sample_scaled_50um.tif", overlay=
 - The default is a white, unlabeled, bottom-right bar. Other presets include
   `PUBLICATION_BLACK` and `LABELED_WHITE`. Labels show the requested length.
   The bar keeps its corner margin. A label is centred over the bar, moving
-  inward when it is wider. Labels sit at the same height for nm, µm and mm.
-  Font selection uses system fonts, so glyphs may vary by platform.
-- Set `Style(sizing="pt", panel_mm=50)` for publication points at the intended
-  panel width. The defaults use a 1 pt bar and 7 pt label. Alternatively
-  use `"px"` for source pixels or `"%"` for percentages of image width.
+  inward when it is wider. Labels sit at the same height for every
+  unit. `label_side="below"` puts the label under the bar. Glyphs vary slightly when
+  Helvetica is replaced. `font_for("Helvetica")` returns the typeface in use.
+- Sizes are percentages of the image width. The defaults are a 1% bar and 4.5% text.
+  Use `Style(sizing="px")` for source pixels.
   Thickness, margins, padding, gap and font size share this unit.
   These settings never change the calculated bar length.
 - Colors use 8-bit RGBA tuples. Grayscale requires equal red, green and blue.

@@ -211,29 +211,24 @@ def test_unit_text_footer_and_reset_panel(window, editor):
     editor.length.clear()
     editor.units.setCurrentText("nm")
     assert editor.length.placeholderText() == "Auto · 20000"
-    editor.sizes["panel_mm"].setValue(80)
     editor.label.click()
     editor.reset_button.click()
     assert not editor.label.isChecked()
-    assert editor.sizes["panel_mm"].value() == 80
-    assert editor.style_settings().panel_mm == 80
 
 
 def test_size_units_convert_without_changing_the_bar(window, editor):
     window.calibration.x.setText("0.2")
-    editor.sizes["panel_mm"].setValue(40)
+    editor.sizes["thickness"].setValue(0.9)
     editor.label.click()
     before = editor.annotation
-    panel_row = editor.sizes["panel_mm"]
-    for unit in ["px", "%", "pt", "%", "px"]:
+    for unit in ["px", "%", "px"]:
         editor.sizing.setCurrentText(unit)
         assert editor.sizes["thickness"].suffix() == f" {unit}"
-        assert editor.form.isRowVisible(panel_row) == (unit == "pt")
         after = editor.annotation
         assert (after.x, after.y) == (before.x, before.y)
         np.testing.assert_array_equal(after.rgba, before.rgba)
-    # On a 512 px image at 40 mm, 1 pt is 512 * 25.4 / (72 * 40) ≈ 4.52 px.
-    assert editor.sizes["thickness"].value() == pytest.approx(4.52)
+    # 0.9% of a 512 px image.
+    assert editor.sizes["thickness"].value() == pytest.approx(4.61)
     editor.reset_button.click()
     assert editor.sizing.currentText() == "px"
     assert editor.annotation.rgba.shape[0] == 5

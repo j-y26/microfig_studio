@@ -88,10 +88,8 @@ def test_publication_sizing(paths):
     source, _ = paths
     tif.imwrite(source, np.ones((400, 2048), "u1"))
     image = load_image(source)
-    style = replace(PUBLICATION_BLACK, thickness=1.5)
-    assert style.scale(2048) == pytest.approx(14.45, abs=0.01)
-    for preset, height in [(style, 22), (replace(style, panel_mm=100), 11),
-                           (replace(style, sizing="%", thickness=1), 20)]:
+    for preset, height in [(PUBLICATION_BLACK, 20), (replace(PUBLICATION_BLACK, thickness=1.5), 31),
+                           (replace(PUBLICATION_BLACK, sizing="px", thickness=7), 7)]:
         patch = render(calibration(image), 50, style=preset)
         assert patch.rgba.shape == (height, 250, 4)
         assert not composite(image, patch).pixels[patch.region].any()
@@ -136,7 +134,7 @@ def test_safe_output_and_image_identity(paths, gradient):
 
 
 @pytest.mark.parametrize("options", [
-    dict(corner="center"), dict(margin_x=-1), dict(margin_y=1000), dict(panel_mm=0),
+    dict(corner="center"), dict(margin_x=-1), dict(margin_y=1000), dict(sizing="pt"), dict(label_side="left"),
     dict(thickness=0), dict(thickness=float("nan")), dict(color=(255, 20, 0, 255)),
     dict(background=(255, 20, 0, 100)), dict(color=(255, 255, 255, 0)),
 ])

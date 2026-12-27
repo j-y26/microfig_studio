@@ -98,6 +98,13 @@ def contradictions(profile: CalibrationProfile, info: ImageInfo,
     return found
 
 
+def differences(first: ImageInfo, second: ImageInfo) -> list[str]:
+    """List recorded facts that rule out a common setup for two files."""
+    # Only the evidence is compared, so the spacing of this stand-in is never used.
+    return contradictions(CalibrationProfile("Current", "", Spacing(1), "Current", fingerprint=fingerprint(first)),
+                          second)
+
+
 def find(profiles, info: ImageInfo) -> Matches:
     """Exact needs complete, identical evidence including sampling and image size.
 
