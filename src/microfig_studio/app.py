@@ -2,8 +2,10 @@
 
 import os
 import sys
+from pathlib import Path
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
 from .ui.main_window import MainWindow
@@ -16,6 +18,8 @@ def main():
     app = QApplication(sys.argv)
     app.styleHints().setColorScheme(Qt.ColorScheme.Dark)
     app.setApplicationName("MicroFig Studio")
+    # Set the default before creating windows so they inherit the app icon.
+    app.setWindowIcon(QIcon(str(Path(__file__).with_name("ui") / "app_icon.svg")))
     window = MainWindow()
     window.show()
     if len(app.arguments()) > 1:
