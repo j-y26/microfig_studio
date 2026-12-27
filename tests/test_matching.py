@@ -142,10 +142,12 @@ def test_match_brings_its_preset(window, paths):
     assert window.editor.style_settings().color == (0, 0, 0, 255)
     assert window.editor.length.text() == "2"
     assert window.editor.annotation.geometry.width_px == 10
-    # A length wider than the image reports the problem instead of exporting.
+    # A preset length too wide for the image becomes Auto. A typed one reports the problem instead of exporting.
     window.settings = window.settings.put(replace(preset, length=2, unit="mm"))
     assert window.close_all() and window.open_path(paths[0])
-    assert window.editor.unit == "mm" and not window.export_button.isEnabled()
+    assert window.editor.unit == "mm" and window.export_button.isEnabled() and not window.editor.length.text()
+    window.editor.length.setText("2")
+    assert not window.export_button.isEnabled()
     assert "exceeds" in window.editor.message.text()
     # A missing preset leaves the current look alone.
     window.settings = Settings().put(profile)

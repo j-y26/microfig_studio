@@ -487,3 +487,74 @@ def test_export_writes_profiles_as_stored(window, paths, monkeypatch, tmp_path):
     monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_: (str(target), ""))
     LibraryDialog(window, True).export_file(window.settings.profiles)
     assert decode(target.read_bytes()).profiles == (item,) == window.settings.profiles
+
+
+@pytest.fixture
+def styled(window, tmp_path):
+    """One profile with a preset, and an image of another setup with a verified pixel size."""
+    look, spare = Preset("Look", Style(thickness=2)), Preset("Spare", Style(thickness=3), 5)
+    first = replace(saved(write_tag(tmp_path / "a.tif", 1.1), "", Spacing(1.1, 1.1)), instrument="Scope", objective="10x Air",
+                    preset_id=look.profile_id)
+    window.settings = Settings().put(look).put(spare).put(first)
+    write_tag(tmp_path / "b.tif", 0.2)
+    assert window.open_path(tmp_path / "b.tif")
+    window.calibration.x.setText("0.2")
+    return window, look, spare
+
+
+def test_new_profile_reuses_a_preset(styled):
+    window, look, spare = styled
+    dialog = RecordDialog(window, True)
+    assert dialog.preset.currentData() == look.profile_id
+    dialog.store()
+    assert window.settings.profiles[-1].preset_id == look.profile_id and window.settings.presets == (look, spare)
+
+
+def test_same_look_is_recognised(styled):
+    window, look, spare = styled
+    window.editor.apply_preset(spare)
+    assert RecordDialog(window, True).preset.currentData() == spare.profile_id
+    window.editor.length.setText("4")
+    assert RecordDialog(window, True).preset.currentData() == look.profile_id
+
+
+def test_first_profile_saves_its_look(styled):
+    window, look, _ = styled
+    window.settings = Settings().put(look)
+    assert RecordDialog(window, True).preset.currentData() == "new"
+    assert RecordDialog(window, True, typed=True).preset.currentData() == ""
+
+
+def test_saving_keeps_the_bar(styled):
+    window, look, _ = styled
+    window.editor.sizes["thickness"].setValue(4)
+    window.editor.length.setText("3")
+    RecordDialog(window, True).store()
+    assert window.calibration.profile.preset_id == look.profile_id
+    assert window.editor.sizes["thickness"].value() == 4 and window.editor.length.text() == "3"
+    # Images opened later get the preset.
+    path = window.image.info.path
+    window.close_all()
+    assert window.open_path(path)
+    assert window.editor.sizes["thickness"].value() == 2 and window.editor.length.text() == ""
+
+
+def test_chosen_preset_stays(styled):
+    window, look, spare = styled
+    other = replace(window.settings.profiles[0], instrument="Other", objective="40x Oil", preset_id=spare.profile_id,
+                    profile_id="other")
+    window.settings = window.settings.put(other)
+    dialog = RecordDialog(window, True, typed=True)
+    dialog.fields["instrument"].setText("Other")
+    assert dialog.preset.currentData() == spare.profile_id
+    dialog.fields["instrument"].setText("Scope")
+    assert dialog.preset.currentData() == look.profile_id
+    dialog.preset.setCurrentIndex(dialog.preset.findData(""))
+    dialog.fields["instrument"].setText("Other")
+    assert dialog.preset.currentData() == ""
+
+
+def test_unfinished_length_does_not_block_the_dialog(styled):
+    window, look, _ = styled
+    window.editor.length.setText("abc")
+    assert RecordDialog(window, True).preset.currentData() == look.profile_id

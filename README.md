@@ -83,8 +83,8 @@ temporarily pause the interface.
    X and Y separately. The horizontal bar always uses X.
 3. Click **Edit scale bar**, or **Scale bar** on the right edge. Enter a length in nm, µm, mm or cm.
    Switching units converts an explicit length.
-   Clear the field to suggest a round length (1, 2 or 5 times a power of ten)
-   nearest 17.5% of the field width. Review the actual raster length in µm.
+   Clear the field to suggest a round length nearest 20% of the field width,
+   such as 75, 100, 150, 200, 300 or 500 µm. Review the actual raster length in µm.
 4. Pick a color, corner and thickness. The length label is on by default, with its
    text size, typeface and place above or below the bar. **…** opens a custom
    color with opacity. On a grayscale image a custom color becomes the matching
@@ -94,7 +94,7 @@ temporarily pause the interface.
    - The default is a 1.5% bar with a bold label, a 1% label gap, a 2% Y margin and no
      background. A label below the bar in a bottom corner uses a 1% Y margin. Moving the
      label or bar switches between the two until you set your own Y margin.
-   - Sizes are **%** of the image width, so bar and text look the same at 512, 1024
+   - Sizes are **%** of the image width (or of twice the height on a longer strip), so bar and text look the same at 512, 1024
      or 2048 pixels when the images are shown equally wide. Whole source pixels
      are drawn, so the height is exact to half a pixel. **px** is an exact count
      instead, and looks thicker on smaller images. Switching converts the values.
@@ -214,9 +214,11 @@ Open an image, set its verified pixel size, adjust the scale bar, then choose
 **Calibrate → Save as profile…**. Choose the microscope and objective from those you
 already use, or type new ones. Typing narrows the list. An objective is a magnification
 and an immersion, such as 40x Oil. The name recorded in the file is shown below it and
-still recognises later images, so check the suggested immersion. Then pick a scale bar
-preset. **New from current scale bar** saves the look on screen, plus the bar length if
-you typed one. **Collection** is any group of profiles, such as a lab or imaging center.
+still recognises later images, so check the suggested immersion. A scale bar
+preset is suggested: the one matching the bar on screen, or the one you use most for that
+objective or microscope, so one preset can serve every image size. **New from current scale
+bar** saves the look on screen instead, plus the bar length if you typed one. The bar on
+screen stays as it is. **Collection** is any group of profiles, such as a lab or imaging center.
 **More** holds setup, size source, date and notes.
 
 Profiles name themselves: **40x Oil**, with the zoom or image size added only when the same
@@ -271,6 +273,7 @@ and **Presets…** open the same window.
 - **Delete…** always asks. Open images keep their pixel size, and profiles that used a deleted
   preset stay without one.
 - **Scale bar presets** holds the looks. A preset without a length suggests one for each image.
+  A fixed length wider than half of an image becomes Auto there, and the app says so. A length you type yourself stays.
   Presets never change the pixel size.
 - **Library → Export selected…** writes profiles exactly as saved, with their presets, to share. **Export all…**
   includes notes. No local folders or image data are included. **Export this collection…** (or microscope)

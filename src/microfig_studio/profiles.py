@@ -1,5 +1,6 @@
 """Versioned local settings and portable, independently mergeable libraries."""
 
+from collections import Counter
 from dataclasses import asdict, dataclass, field, replace
 from datetime import date
 import json
@@ -32,6 +33,10 @@ class Preset:
     length: float | None = None
     unit: str = "µm"
     profile_id: str = field(default_factory=lambda: str(uuid4()))
+
+    def fits(self, field_um: float) -> bool:
+        """A fixed length suits an image up to half its width. Auto always does."""
+        return self.length is None or convert_length(self.length, self.unit) <= field_um / 2
 
 
 def own_label(profile):
@@ -110,6 +115,16 @@ class Settings:
     def preset(self, profile):
         """The profile's default preset."""
         return next((p for p in self.presets if p.profile_id == profile.preset_id), None)
+
+    def usual_preset(self, instrument: str, objective: str) -> Preset | None:
+        """The preset most used with this objective, else on this microscope, else anywhere."""
+        linked = [p for p in self.profiles if self.preset(p)]
+        here = [p for p in linked if p.instrument.casefold() == instrument.strip().casefold()]
+        glass = lens_label(objective).casefold()
+        same = [p for p in here if lens_label(p.objective).casefold() == glass]
+        counts = Counter(p.preset_id for p in same or here or linked)
+        found = [p for p in self.presets if p.profile_id in counts]
+        return min(found, key=lambda p: (-counts[p.profile_id], p.name.casefold()), default=None)
 
     def selection(self, records):
         """A shareable subset. Profiles bring their linked presets along."""

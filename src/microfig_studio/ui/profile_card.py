@@ -78,6 +78,9 @@ class ProfileCard(QFrame):
         layout.addLayout(names)
         layout.addWidget(self.reason)
         layout.addWidget(self.preset)
+        self.length_note = QLabel(objectName="muted")
+        self.length_note.setWordWrap(True)
+        layout.addWidget(self.length_note)
         self.options = QWidget()
         self.grid = QGridLayout(self.options)
         self.grid.setContentsMargins(0, 0, 0, 0)
@@ -121,6 +124,11 @@ class ProfileCard(QFrame):
             if self.columns == 1:
                 button.setText(button.fontMetrics().elidedText(
                     name, Qt.ElideMiddle, self.inner_width() - 28))
+
+    def show_length(self, text):
+        """Say why the bar does not have the length of its preset. Empty when it has."""
+        self.length_note.setText(text)
+        self.length_note.setVisible(bool(text))
 
     def offer(self, profiles, title):
         for button in self.buttons:

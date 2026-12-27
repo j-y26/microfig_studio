@@ -193,9 +193,10 @@ class Workspace(QWidget):
             if len(exact) == 1:
                 profile = exact[0]
                 preset = self.owner.settings.preset(profile)
+                candidate = profile.for_image(entry.info, history="unchanged")
                 if preset:
-                    bar.apply_preset(preset)
-                panel.apply_profile(profile, profile.for_image(entry.info, history="unchanged"))
+                    bar.apply_preset(preset, candidate.spacing)
+                panel.apply_profile(profile, candidate)
         else:
             edits.restore(panel, bar)
         entry.capture(panel, bar)

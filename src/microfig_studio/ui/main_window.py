@@ -292,6 +292,7 @@ class MainWindow(QMainWindow):
         self.calibration.spacing_changed.connect(
             lambda spacing: self.editor.set_spacing(spacing, self.calibration.candidate))
         self.calibration.spacing_changed.connect(self.show_profile)
+        self.editor.length.textChanged.connect(self.show_length)
         self.calibration.next_button.clicked.connect(self.edit_bar)
         self.editor.calibrate.clicked.connect(self.edit_calibration)
         self.editor.hide()
@@ -599,6 +600,17 @@ class MainWindow(QMainWindow):
             self.settings.preset(panel.profile) if panel.profile else None,
             panel.pending or panel.candidate, pending=panel.pending is not None,
             spacing=self.editor.spacing)
+        self.show_length()
+
+    def show_length(self, *_):
+        """Explain an automatic length where the preset of the profile has a fixed one."""
+        panel, text = self.calibration, ""
+        candidate = panel.pending or panel.candidate
+        if self.image is not None and panel.profile and candidate and not self.editor.length.text().strip():
+            preset = self.settings.preset(panel.profile)
+            if preset and not preset.fits(candidate.spacing.x * self.image.info.width):
+                text = f"{format_length(preset.length)} {preset.unit} is too wide here, using Auto"
+        self.card.show_length(text)
 
     def choose_profile(self, profile):
         self.use_profile(profile, profile.for_image(self.image.info, history="unchanged"))
@@ -607,11 +619,11 @@ class MainWindow(QMainWindow):
         """Save this setup, starting from the same objective at another image size if there is one."""
         (RecordDialog(self, True, info=self.image.info, base=start) if start else RecordDialog(self, True)).exec()
 
-    def use_profile(self, profile, candidate):
-        """Apply the measurement and its default look together."""
+    def use_profile(self, profile, candidate, look=True):
+        """Apply the measurement and, unless the bar on screen should stay, its default look."""
         preset = self.settings.preset(profile)
-        if preset:
-            self.editor.apply_preset(preset)
+        if preset and look:
+            self.editor.apply_preset(preset, candidate.spacing)
         self.calibration.apply_profile(profile, candidate)
         self.settings = replace(self.settings, last_profile=profile.profile_id)
 
@@ -629,7 +641,7 @@ class MainWindow(QMainWindow):
             if applied:
                 panel.apply_profile(profile, candidate)
             else:
-                self.use_profile(profile, candidate)
+                self.use_profile(profile, candidate, look=not accepted)  # Keep a bar already on screen
             if panel.pending and accepted:
                 panel.confirm_override()  # This spacing was already accepted for this image
         self.library_changed()

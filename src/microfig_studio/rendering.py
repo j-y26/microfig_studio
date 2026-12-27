@@ -47,12 +47,12 @@ class Style:
     padding: float = 1.5
     label_side: Literal["above", "below"] = "above"
 
-    def scale(self, width: int) -> float:
-        """Return source pixels per style unit."""
+    def scale(self, width: int, height: int) -> float:
+        """Return source pixels per style unit. On a long strip % follows the height, so the label still fits."""
         if self.sizing == "px":
             return 1
         if self.sizing == "%":
-            return width / 100
+            return min(width, 2 * height) / 100
         raise ValueError("Use % or px.")
 
 
@@ -128,7 +128,7 @@ def render(calibration: Calibration, length: float, unit: str = "µm",
     color = _color(style.color, info.channels)
     if not color.alpha():
         raise ValueError("The bar must be visible.")
-    scale = style.scale(info.width)
+    scale = style.scale(info.width, info.height)
 
     def px(value: float, *, required: bool = False) -> int:
         scaled = value * scale

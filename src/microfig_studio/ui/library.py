@@ -25,7 +25,7 @@ from ..matching import (
 )
 from ..online import INDEX, Source, parse_index
 from ..profiles import Preset, Settings, decode, encode, library_path, own_label
-from ..rendering import format_length
+from ..rendering import LENGTHS, format_length
 from .editor import field, number
 from .profile_card import ElidedLabel, preset_text
 from .theme import drop_down, fix, px, stylesheet
@@ -103,6 +103,13 @@ def current_preset(window, name, key=None):
     text = editor.length.text().strip()
     return Preset(name, editor.style_settings(), number(text, "length") if text else None,
                   editor.unit, key or str(uuid4()))
+
+
+def same_look(a, b):
+    """Compare what two presets draw. The controls round sizes to four decimals."""
+    def rounded(style):
+        return replace(style, **{key: round(getattr(style, key), 4) for key in LENGTHS})
+    return (a.length, a.unit, rounded(a.style)) == (b.length, b.unit, rounded(b.style))
 
 
 class RecordDialog(QDialog):
@@ -238,8 +245,13 @@ class RecordDialog(QDialog):
         linked = settings.preset(base) if base else None
         for item in sorted(settings.presets, key=lambda p: p.name.casefold()):
             self.preset.addItem(preset_text(item).removeprefix("Preset · "), item.profile_id)
-        if linked or not self.from_image:
-            self.preset.setCurrentIndex(self.preset.findData(linked.profile_id if linked else ""))
+        self.preset.setCurrentIndex(self.preset.findData(linked.profile_id if linked else ""))
+        self.picked = bool(existing or linked)  # Otherwise the suggestion follows the fields until the user picks one
+        self.preset.currentIndexChanged.connect(lambda _: setattr(self, "picked", True))
+        for signal in (self.fields["instrument"].textChanged, self.fields["objective"].textChanged,
+                       self.immersion.currentIndexChanged):
+            signal.connect(self.suggest_preset)
+        self.suggest_preset()
         self.preset.setToolTip("Applied together with this profile")
         form.addRow("Scale bar preset", self.preset)
         self.name = field("Optional, such as FLIM")
@@ -256,6 +268,23 @@ class RecordDialog(QDialog):
         disclosure.toggled.connect(lambda on: self.adjustSize())
         layout.addWidget(disclosure)
         layout.addWidget(extra)
+
+    def suggest_preset(self, *_):
+        """Reuse a preset: the one that looks like the bar on screen, or the usual one for this setup."""
+        if self.picked:
+            return
+        settings = self.window.settings
+        found = None
+        if self.from_image:
+            try:
+                shown = current_preset(self.window, "")
+                found = next((p for p in settings.presets if same_look(p, shown)), None)
+            except ValueError:
+                pass  # The length on screen is not a number yet
+        found = found or settings.usual_preset(self.fields["instrument"].text(), self.objective())
+        with QSignalBlocker(self.preset):
+            self.preset.setCurrentIndex(self.preset.findData(
+                found.profile_id if found else NEW if self.from_image else ""))
 
     def add_objective(self, form, hint, text):
         """Ask for magnification and immersion side by side, with the file's own name below."""
@@ -1329,8 +1358,9 @@ class LibraryDialog(QDialog):
                 QMessageBox.warning(self, "Check image history", str(error))
                 return
             self.window.use_profile(self.item, candidate)
-        else:
-            self.window.editor.apply_preset(self.item)
+        elif not self.window.editor.apply_preset(self.item):
+            self.window.notify(f"{format_length(self.item.length)} {self.item.unit} is wider than half of this image. "
+                               "Using Auto.")
         self.accept()
 
     def open_folder(self):

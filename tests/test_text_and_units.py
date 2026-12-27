@@ -221,3 +221,12 @@ def test_cm(window, tmp_path):
     assert output_name("{name}_scaled_{bar}", window.image.info, 10000, "cm") == "embryo_scaled_1cm"
     preset = Preset("Embryo", Style(), 1, "cm")
     assert decode(encode(Settings().put(preset))).presets == (preset,)
+
+
+def test_strips_keep_a_sensible_label(qt, tmp_path):
+    def height(width, height):
+        return bar(tmp_path, width, height=height, label=True).rgba.shape[0]
+    assert height(2048, 256) == height(512, 256)
+    assert height(2048, 100) < 25
+    # Up to twice as wide as high, and any tall image, only the width counts.
+    assert height(2048, 1024) == height(2048, 2048) and height(512, 2048) == height(512, 512)

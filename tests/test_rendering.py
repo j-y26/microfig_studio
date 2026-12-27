@@ -86,7 +86,7 @@ def test_exact_corners(paths, gradient, corner):
 
 def test_publication_sizing(paths):
     source, _ = paths
-    tif.imwrite(source, np.ones((400, 2048), "u1"))
+    tif.imwrite(source, np.ones((1024, 2048), "u1"))
     image = load_image(source)
     for preset, height in [(PUBLICATION_BLACK, 31), (replace(PUBLICATION_BLACK, thickness=1), 20),
                            (replace(PUBLICATION_BLACK, sizing="px", thickness=7), 7)]:

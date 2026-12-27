@@ -14,6 +14,7 @@ from microfig_studio.profiles import Preset, Settings, decode, encode, library_p
 from microfig_studio.rendering import Style
 from microfig_studio.ui.library import ImportDialog, LibraryDialog, RecordDialog
 from microfig_studio.ui.main_window import MainWindow
+from test_matching import saved, write_tag
 
 
 @pytest.fixture
@@ -309,3 +310,83 @@ def test_same_setup_twice():
     other = Settings().put(replace(setup(), spacing=Spacing(0.3, 0.3)))
     merged = settings.merge(other)
     assert own_label(merged.profiles[-1]) == "(2)" and merged.merge(other) == merged
+
+
+def test_preset_fits():
+    def fits(length, unit="µm"):
+        return Preset("Look", Style(), length, unit).fits(100)
+    assert fits(None) and fits(50) and fits(50000, "nm")
+    assert not fits(51) and not fits(0.051, "mm")
+
+
+def test_usual_preset():
+    a, b, c = (Preset(name, Style(), profile_id=name) for name in "abc")
+    items = [setup(preset_id="b"), setup((512, 512), preset_id="b"), setup(None, preset_id="a"),
+             setup(objective="10x Air", preset_id="c"), setup((1, 1), objective="10x Air"),
+             setup(instrument="Other", objective="4x", preset_id="a"), setup(instrument="Other", preset_id="a")]
+    settings = Settings(presets=(c, b, a), profiles=tuple(items))
+    assert settings.usual_preset("scope", "40x Oil") == b
+    assert settings.usual_preset("Scope", "10x Air") == c
+    assert settings.usual_preset("Scope", "63x Oil") == b  # Most used on this microscope
+    assert settings.usual_preset("New", "63x Oil") == a  # Most used overall
+    assert Settings(presets=(a,), profiles=(setup(), setup(None, preset_id="gone"))).usual_preset("Scope", "40x Oil") is None
+
+
+@pytest.fixture
+def fields(window, tmp_path):
+    """Two scans, 60 and 200 µm wide, whose profiles share one preset of 50 µm."""
+    look = Preset("Look", Style(thickness=2), 50)
+    settings, files = Settings().put(look), []
+    for i, um in enumerate((60, 200)):
+        info = write_tag(tmp_path / f"{um}.tif", um / 100, 100)
+        files.append(info.path)
+        settings = settings.put(replace(saved(info, "", Spacing(um / 100, um / 100)), preset_id=look.profile_id,
+                                        objective=f"{i + 1}0x Air", profile_id=str(um)))
+    window.settings = settings
+    return window, files
+
+
+def test_auto_means_auto(window, tmp_path):
+    look = Preset("Look", Style(), None, "nm")
+    info = write_tag(tmp_path / "a.tif", 0.5, 100)
+    item = replace(saved(info), preset_id=look.profile_id)
+    assert window.open_path(info.path)
+    window.editor.length.setText("7")
+    window.settings = Settings().put(look).put(item)
+    window.find_matches()
+    window.choose_profile(item)
+    assert window.editor.length.text() == "" and window.editor.unit == "nm"
+    assert window.editor.annotation.geometry.requested_um == 10
+
+
+def test_each_image_decides_whether_a_length_fits(fields):
+    window, files = fields
+    assert window.workspace.open(files)
+    lengths = [e.edits.length for e in window.workspace.entries]
+    assert lengths == ["", "50"] and all(e.patch for e in window.workspace.entries)
+    window.workspace.select(window.workspace.entries[0])
+    card = window.card
+    assert card.preset.full == "Preset · Look · 50 µm" and card.length_note.text() == "50 µm is too wide here, using Auto"
+    window.editor.length.setText("40")  # The user's own length stays, however wide
+    assert card.length_note.isHidden() and window.editor.annotation.geometry.requested_um == 40
+    window.workspace.select(window.workspace.entries[1])
+    assert card.length_note.isHidden()
+
+
+def test_pending_calibration_decides_too(fields, tmp_path):
+    window, files = fields
+    assert window.open_path(files[1])  # 200 µm by its own tag
+    window.choose_profile(window.settings.profiles[0])
+    assert window.calibration.pending and window.editor.length.text() == ""
+
+
+def test_preset_by_hand_says_so(fields):
+    window, files = fields
+    assert window.open_path(files[0])
+    browser = LibraryDialog(window, False)
+    browser.apply()
+    assert window.editor.length.text() == "" and window.editor.style_settings().thickness == 2
+    assert window.status.text() == "50 µm is wider than half of this image. Using Auto."
+    assert window.open_path(files[1])
+    LibraryDialog(window, False).apply()
+    assert window.editor.length.text() == "50" and "wider" not in window.status.text()

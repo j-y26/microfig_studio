@@ -9,6 +9,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QColorDialog
 
 from microfig_studio.rendering import CORNERS
+from microfig_studio.ui.editor import suggested_length
 from microfig_studio.ui.export import ExportDialog
 
 
@@ -49,7 +50,7 @@ def test_manual_units_and_suggestion(window, editor, qt):
     window.bar_tab.click()
     assert editor.annotation.geometry.width_px == 128
     editor.length.clear()
-    assert editor.annotation.geometry.requested_um == 10
+    assert editor.annotation.geometry.requested_um == 15
     window.info_tab.click()
     assert "Pixel size not set" not in window.status.text()
     assert window.viewer.annotation is editor.annotation
@@ -278,3 +279,10 @@ def test_one_pixel_size_or_separate_x_and_y(window, editor):
     path = window.image.info.path
     assert window.close_all() and window.open_path(path)
     assert not calibration.non_square.isChecked() and calibration.y.text() == ""
+
+
+def test_suggested_length():
+    fields = 3740.5, 1487.7, 745.8, 374.4, 1163.6, 581.8, 138.3
+    assert [suggested_length(f) for f in fields] == [750, 300, 150, 75, 200, 100, 30]
+    shares = [suggested_length(f) / f for f in range(1, 1001)]
+    assert 0.15 <= min(shares) and max(shares) <= 0.25

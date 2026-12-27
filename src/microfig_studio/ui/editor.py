@@ -18,12 +18,12 @@ from .theme import fix, icon
 
 
 def suggested_length(field_um: float) -> float:
-    """Pick a round length close to the midpoint of the planned 15–20% range."""
-    target = field_um * 0.175
+    """Pick a round length near 20% of the field, always within 15–25%."""
+    target = field_um * 0.2
     if not isfinite(target) or target <= 0:
         raise ValueError("Field width is out of range.")
     power = floor(log10(target))
-    return min((float(f"{n}e{power}") for n in (1, 2, 5, 10)), key=lambda v: abs(v - target))
+    return min((float(f"{n}e{power}") for n in (1, 1.5, 2, 3, 5, 7.5, 10)), key=lambda v: abs(v - target))
 
 
 # Decimals and keyboard step for each size unit.
@@ -592,7 +592,7 @@ class ScaleBarEditor(QWidget):
         self.refresh()
 
     def px_per_unit(self, unit):
-        return Style(sizing=unit).scale(self.info.width)
+        return Style(sizing=unit).scale(self.info.width, self.info.height)
 
     def show_size_unit(self, unit):
         decimals, step = PRECISION[unit]
@@ -646,14 +646,20 @@ class ScaleBarEditor(QWidget):
             self.family.addItem(family)
         self.family.setCurrentIndex(self.family.findText(family))
 
-    def apply_preset(self, preset):
-        """Apply the look, and the bar length only when the preset defines one."""
-        if preset.length is not None:
-            # Clear first so switching units cannot convert the previous length.
-            self.length.clear()
-            self.units.setCurrentText(preset.unit)
+    def apply_preset(self, preset, spacing=None):
+        """Apply the look and length. Return False if the length is too wide here and became Auto.
+
+        The spacing is the one about to be applied with it, if not the one in use.
+        """
+        spacing = spacing or self.spacing
+        fits = spacing is None or self.info is None or preset.fits(spacing.x * self.info.width)
+        # Clear first so switching units cannot convert the previous length.
+        self.length.clear()
+        self.units.setCurrentText(preset.unit)
+        if fits and preset.length is not None:
             self.length.setText(format_length(preset.length))
         self.apply_style(preset.style)
+        return fits
 
     def reset_style(self):
         # Apply the controls as one change so intermediate sizes cannot render.
