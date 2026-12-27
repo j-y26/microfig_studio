@@ -35,7 +35,7 @@ def test_round_trip_and_backup(profile, tmp_path):
     style = Style(corner="top-right", label=True, font_family="DejaVu Sans",
                   background=(10, 15, 20, 100), bold=True)
     first = Settings(appearance=style, output_folder="/private/example").put(profile)
-    second = first.put(Preset("Label", style)).toggle_archive(profile)
+    second = first.put(Preset("Label", style))
     save(path, first)
     save(path, second)
     assert load(path) == (second, "")
@@ -48,7 +48,7 @@ def test_round_trip_and_backup(profile, tmp_path):
 
 def test_older_settings_migrate_once(profile, tmp_path):
     path = tmp_path / "settings.json"
-    old = Settings(output_folder="/x").put(profile).put(Preset("A", Style())).toggle_archive(profile)
+    old = Settings(output_folder="/x").put(profile).put(Preset("A", Style()))
     path.write_bytes(encode(old))
     settings, error = load(path)
     assert settings == old and not error
@@ -163,7 +163,7 @@ def test_profile_history_and_overrides(image_window, profile, monkeypatch):
     assert w.editor.spacing is None and w.editor.annotation is None
 
 
-def test_record_save_archive_and_search(image_window):
+def test_record_save_delete_and_search(image_window):
     w = image_window
     w.calibration.x.setText("0.125")
     create = RecordDialog(w, True)
@@ -185,13 +185,13 @@ def test_record_save_archive_and_search(image_window):
     assert not browser.item
     browser.search.setText("example")
     assert browser.item.profile_id == saved.profile_id
-    browser.archive()
-    assert not browser.item
-    browser.archived.setChecked(True)
-    browser.select(saved)
-    assert not browser.apply_button.isEnabled()
-    browser.archive()
-    assert w.settings.archived == ()
+    asked = []
+    browser.confirm = lambda *args: asked.append(args) or len(asked) > 1
+    browser.delete()
+    assert "Renamed" in asked[0][1] and w.settings.profiles
+    browser.delete()
+    assert not w.settings.profiles and not load(w.settings_path)[0].profiles
+    assert not browser.item and w.editor.spacing.x == 1
 
 
 def test_preset_independence_and_restart(image_window, paths):

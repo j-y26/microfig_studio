@@ -212,8 +212,8 @@ created by the audit.
 Open an image, set its verified pixel size, adjust the scale bar, then choose
 **Calibrate → Save as profile…**. Enter the microscope and objective if the file
 does not name them, and pick a scale bar preset. **New from current scale bar**
-saves the look on screen, plus the bar length if you typed one. **More** holds
-facility, setup, size source, date and notes. Save one profile for each
+saves the look on screen, plus the bar length if you typed one. **Collection**
+is any group of profiles, such as a lab or imaging center. **More** holds setup, size source, date and notes. Save one profile for each
 configuration that changes the sampling. On a scanning microscope one objective
 can produce 512, 1024 or 2048 pixel images, square or not, at any zoom. The
 suggested name therefore includes the image size, and the zoom if you enter it.
@@ -246,16 +246,27 @@ size by hand.
 
 ### Manage and share
 
-- **Browse…** or **Change…** opens the library, grouped by facility and microscope
-  with fitting profiles first. Search covers names, objectives, setups and notes.
-- **Edit…** changes a record without altering the open image's pixel size or look.
-  Archived items are hidden, and return from **Library → Show archived only**.
-- **Scale bar → Presets…** manages looks. A preset without a length suggests one
-  for each image. Presets never change the pixel size.
-- **Library → Export selected…** writes a profile with its preset to share.
-  **Export all…** includes archived entries and notes. No local folders or image
-  data are included. **Import…** accepts either kind of file, skips identical
-  records and never replaces yours. Conflicts arrive as numbered copies.
+**Profiles** in the header opens the manager, with or without an image. **Browse…**, **Change…**
+and **Presets…** open the same window.
+
+- **Left:** every collection with its microscopes and how many profiles each holds. **Fits this
+  image** lists the setups that match the open file. **Rename…** changes a whole collection or
+  microscope, and offers to merge if the name exists.
+- **Middle:** click a column to sort. Search covers names, collections, microscopes, objectives,
+  sizes and notes. Select several with Ctrl or Shift to move, export or delete them.
+- **Right:** every detail of the selected profile, with **Edit…**, **Duplicate…** and **Apply to image**.
+- **+ New** starts from the open image, from a TIFF you choose, or by hand. A profile entered by
+  hand cannot recognise images, because no file describes its setup. Choose it yourself.
+- **Delete…** always asks. Open images keep their pixel size, and profiles that used a deleted
+  preset stay without one.
+- **Scale bar presets** holds the looks. A preset without a length suggests one for each image.
+  Presets never change the pixel size.
+- **Library → Export selected…** writes profiles with their presets to share. **Export all…**
+  includes notes. No local folders or image data are included. **Import…** accepts either kind of
+  file, skips identical records and never replaces yours. Conflicts arrive as numbered copies.
+
+Files from earlier versions still open. Their facilities become collections, and archived records
+return to the list. Earlier versions cannot read a library saved by this one.
 
 ### Where it is stored
 

@@ -34,7 +34,7 @@ class Preset:
 
 def _name_key(item):
     """Configuration names need only be unique within the same instrument."""
-    scope = (item.facility.casefold(), item.instrument.casefold()) if isinstance(item, CalibrationProfile) else ()
+    scope = (item.collection.casefold(), item.instrument.casefold()) if isinstance(item, CalibrationProfile) else ()
     return (*scope, item.name.casefold())
 
 
@@ -42,7 +42,6 @@ def _name_key(item):
 class Settings:
     profiles: tuple[CalibrationProfile, ...] = ()
     presets: tuple[Preset, ...] = ()
-    archived: tuple[str, ...] = ()
     appearance: Style = Style()
     output_folder: str = ""
     last_profile: str = ""
@@ -71,7 +70,7 @@ class Settings:
         return replace(self, **{kind: remaining + (item,)})
 
     def preset(self, profile):
-        """The profile's default preset. Archiving hides a preset but keeps links working."""
+        """The profile's default preset."""
         return next((p for p in self.presets if p.profile_id == profile.preset_id), None)
 
     def selection(self, records):
@@ -79,13 +78,23 @@ class Settings:
         linked = [self.preset(p) for p in records if isinstance(p, CalibrationProfile)]
         ids = {r.profile_id for r in (*records, *filter(None, linked))}
         return Settings(profiles=tuple(p for p in self.profiles if p.profile_id in ids),
-                        presets=tuple(p for p in self.presets if p.profile_id in ids),
-                        archived=tuple(i for i in self.archived if i in ids))
+                        presets=tuple(p for p in self.presets if p.profile_id in ids))
 
-    def toggle_archive(self, item):
-        ids = set(self.archived)
-        ids.symmetric_difference_update([item.profile_id])
-        return replace(self, archived=tuple(sorted(ids)))
+    def remove(self, records):
+        """Delete records. Profiles outlive their preset, without a link to it."""
+        ids = {r.profile_id for r in records}
+        return replace(
+            self, presets=tuple(p for p in self.presets if p.profile_id not in ids),
+            profiles=tuple(replace(p, preset_id="") if p.preset_id in ids else p
+                           for p in self.profiles if p.profile_id not in ids))
+
+    def move(self, profiles, **place):
+        """Change the collection or microscope. A name already taken there is numbered."""
+        ids = {p.profile_id for p in profiles}
+        result = replace(self, profiles=tuple(p for p in self.profiles if p.profile_id not in ids))
+        for item in profiles:
+            result = result.put(result.unique(replace(item, **place)))
+        return result
 
     def merge(self, other):
         """Skip identical records. Keep local edits and import conflicts as copies."""
@@ -98,15 +107,12 @@ class Settings:
                 existing = getattr(result, kind)
                 if item in existing:
                     continue
-                archived = item.profile_id in other.archived
                 if any(r.profile_id == item.profile_id for r in result.profiles + result.presets):
                     new = str(uuid4())
                     moved[item.profile_id] = new
                     item = replace(item, profile_id=new)
                 item = result.unique(item)
                 result = result.put(item)
-                if archived:
-                    result = result.toggle_archive(item)
         return result
 
 
@@ -176,6 +182,9 @@ def _follow_defaults(data):
 
 
 def _profile(data):
+    if "facility" in data:  # Name of the collection in earlier files
+        data.setdefault("collection", data["facility"])
+        del data["facility"]
     data["spacing"] = Spacing(**data["spacing"])
     if data.get("reference_size") is not None:
         data["reference_size"] = tuple(data["reference_size"])
@@ -187,7 +196,7 @@ def _profile(data):
             print_["sampling"] = Spacing(**print_["sampling"])
         print_["size"] = tuple(print_["size"])
         data["fingerprint"] = Fingerprint(**print_)
-    for key in ("configuration", "facility", "instrument", "objective", "notes", "preset_id"):
+    for key in ("configuration", "collection", "instrument", "objective", "notes", "preset_id"):
         if not isinstance(data.get(key, ""), str):
             raise ValueError(f"Invalid {key}.")
     return CalibrationProfile(**data)
@@ -222,9 +231,10 @@ def decode(raw: bytes) -> Settings:
                     raise ValueError("Duplicate entry name in this group.")
                 names.add(scoped_name)
             data[kind] = tuple(records)
-        if not isinstance(data["archived"], list) or not set(data["archived"]) <= ids:
+        # Earlier versions could hide records. They return to the list.
+        archived = data.pop("archived", [])
+        if not isinstance(archived, list) or not set(archived) <= ids:
             raise ValueError("Invalid archive list.")
-        data["archived"] = tuple(data["archived"])
         if "appearance" in data:
             data["appearance"] = _style(data["appearance"], session=True)
         if "export" in data:
@@ -282,8 +292,7 @@ def load(path: Path) -> tuple[Settings, str]:
             errors.append(f"{error}\nCheck {file}")
     # Settings from before the library had its own file may still hold records.
     merged = library.merge(session)
-    return replace(session, profiles=merged.profiles, presets=merged.presets,
-                   archived=merged.archived), "\n".join(errors)
+    return replace(session, profiles=merged.profiles, presets=merged.presets), "\n".join(errors)
 
 
 def save(path: Path, settings: Settings):
@@ -291,7 +300,7 @@ def save(path: Path, settings: Settings):
     # The library uses the export format, so a copy of the file can be imported.
     # Write it first. An interrupted migration then leaves records in both, not neither.
     files = [(library_path(path), encode(settings, portable=True)),
-             (path, encode(replace(settings, profiles=(), presets=(), archived=())))]
+             (path, encode(replace(settings, profiles=(), presets=())))]
     path.parent.mkdir(parents=True, exist_ok=True)
     previous = {}
     for file, _ in files:

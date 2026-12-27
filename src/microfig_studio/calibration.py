@@ -128,7 +128,7 @@ class CalibrationProfile:
     reference_size: Size | None = None
     instrument: str = ""
     objective: str = ""
-    facility: str = ""
+    collection: str = ""  # Any group of profiles, such as one lab or imaging center
     zoom: float | None = None
     verified_on: date | None = None
     notes: str = ""

@@ -57,6 +57,10 @@ QCheckBox::indicator, QTreeWidget::indicator { width: 16px; height: 16px; border
 QCheckBox::indicator:checked, QTreeWidget::indicator:checked { background: #73e3cc; border-color: #73e3cc; image: url("CHECK"); }
 QCheckBox::indicator:hover { border-color: #73e3cc; }
 QTreeWidget { outline: none; }
+QPushButton#segment { background: #22272f; border: 1px solid #30363e; padding: 6px 14px; color: #a2aebb; }
+QPushButton#segment:hover { color: #e9eef3; border-color: #465362; }
+QPushButton#segment:checked { background: #203d3e; color: #73e3cc; border-color: #73e3cc; }
+QHeaderView { background: #191d23; }
 QHeaderView::section { background: #191d23; color: #a2aebb; border: none; border-bottom: 1px solid #30363e; padding: 6px; }
 QTreeWidget::item { padding: 5px 2px; }
 QDialog QTreeWidget::item:selected { background: #203d3e; color: #73e3cc; }

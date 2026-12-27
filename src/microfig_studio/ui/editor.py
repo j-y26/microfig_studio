@@ -82,7 +82,7 @@ class CalibrationEditor(QWidget):
             form.setHorizontalSpacing(12)
         self.values = {}
         for title in ("Microscope", "Objective", "Zoom", "Image size", "Field", "Camera", "Binning",
-                      "Lens NA", "Facility", "Reference", "Setup", "Source",
+                      "Lens NA", "Collection", "Reference", "Setup", "Source",
                       "File scope", "File lens", "Verified", "Notes"):
             value = QLabel()
             value.setTextFormat(Qt.PlainText)
@@ -211,7 +211,7 @@ class CalibrationEditor(QWidget):
                 w, h = profile.reference_size
                 rows.append(("Reference", f"{w} × {h} px"))
             rows.extend([(key, value) for key, value in (
-                ("Facility", profile.facility), ("Setup", profile.configuration),
+                ("Collection", profile.collection), ("Setup", profile.configuration),
                 ("Source", profile.source)) if value])
             if meta.instrument and profile.instrument != meta.instrument:
                 rows.append(("File scope", meta.instrument))

@@ -111,7 +111,7 @@ def test_open_applies_only_a_unique_exact_match(window, paths):
     assert window.open_path(paths[0])
     assert window.editor.spacing == Spacing(0.2, 0.2)
     assert window.calibration.profile == profile and window.export_button.isEnabled()
-    window.settings = window.settings.toggle_archive(profile)
+    window.settings = window.settings.remove([profile])
     assert window.close_all() and window.open_path(paths[0]) and window.editor.spacing is None
     window.settings = Settings().put(profile).put(replace(profile, name="Twin", profile_id="twin"))
     assert window.close_all() and window.open_path(paths[0]) and window.editor.spacing is None

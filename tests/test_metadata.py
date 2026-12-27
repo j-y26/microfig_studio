@@ -85,20 +85,23 @@ def test_library_hierarchy_and_name_scope(window, paths):
     tif.imwrite(source, np.zeros((512, 512), "u1"))
     assert window.open_path(source)
     settings = Settings()
-    for facility, instrument in [("North", "Alpha"), ("North", "Beta"), ("South", "Alpha")]:
+    for collection, instrument in [("North", "Alpha"), ("North", "Beta"), ("South", "Alpha")]:
         settings = settings.put(CalibrationProfile("Same name", "Test", Spacing(1, 1), "Test",
-            (512, 512), facility=facility, instrument=instrument, zoom=1.25))
+            (512, 512), collection=collection, instrument=instrument, zoom=1.25))
     window.settings = decode(encode(settings))
     browser = LibraryDialog(window, True)
-    tree = browser.tree
+    tree = browser.groups
     places = [tree.topLevelItem(i) for i in range(tree.topLevelItemCount())]
-    assert [p.text(0) for p in places] == ["North", "South"]
-    assert [places[0].child(i).text(0) for i in range(2)] == ["Alpha", "Beta"]
-    assert "1.25" in places[1].child(0).child(0).text(0)
+    assert [(p.text(0), p.text(1)) for p in places] == [
+        ("All profiles", "3"), ("Fits this image", "0"), ("North", "2"), ("South", "1")]
+    assert [places[2].child(i).text(0) for i in range(2)] == ["Alpha", "Beta"]
+    tree.setCurrentItem(places[3].child(0))
+    (_, row), = browser.rows
+    assert row.text(3) == "1.25"
     # Nothing identifies this file, so no profile is preselected.
     assert browser.item is None and not browser.apply_button.isEnabled()
     browser.search.setText("Beta")
-    assert browser.item.facility == "North" and browser.item.instrument == "Beta"
+    assert browser.item.collection == "North" and browser.item.instrument == "Beta"
     assert browser.apply_button.isEnabled() and browser.history.isHidden()
 
 

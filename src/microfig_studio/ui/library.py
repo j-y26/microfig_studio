@@ -1,19 +1,22 @@
-"""Save microscope profiles and appearance presets, and browse the personal library."""
+"""Create, browse, organize and share microscope profiles and scale bar presets."""
 
+from collections import Counter
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
+import re
 from uuid import uuid4
 
-from PySide6.QtCore import Qt, QUrl
-from PySide6.QtGui import QColor, QDesktopServices
+from PySide6.QtCore import Qt, QSignalBlocker, QUrl
+from PySide6.QtGui import QColor, QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame,
-    QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, QTreeWidget,
-    QTreeWidgetItem, QVBoxLayout, QWidget,
+    QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QCompleter, QDialog, QDialogButtonBox, QFileDialog,
+    QFormLayout, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox,
+    QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from ..calibration import CalibrationProfile
+from ..calibration import CalibrationProfile, Spacing, convert_length
+from ..image_io import inspect_image
 from ..matching import close, contradictions, fingerprint, lens, rescanned
 from ..profiles import Preset, decode, encode, library_path
 from ..rendering import format_length
@@ -22,6 +25,8 @@ from .profile_card import preset_text
 from .theme import fix, px
 
 NEW = "new"  # Preset choice that saves the current look together with the profile
+ALL, FITS = ("all",), ("fits",)  # Groups besides ("place", collection) and ("place", collection, microscope)
+SORT = Qt.UserRole + 1
 
 
 def action(text, slot):
@@ -33,6 +38,25 @@ def action(text, slot):
 def pixels(size, tight=False):
     """Write image dimensions, without spaces inside names."""
     return ("×" if tight else " × ").join(map(str, size)) if size else ""
+
+
+def parse_dimensions(text):
+    """Read 2048 × 1024, or nothing."""
+    if not text.strip():
+        return None
+    match = re.fullmatch(r"\s*(\d+)\s*[x×*,]\s*(\d+)\s*", text, re.I)
+    if not match or not (int(match[1]) and int(match[2])):
+        raise ValueError("Write the image size as width × height, such as 2048 × 2048.")
+    return int(match[1]), int(match[2])
+
+
+def suggest(edit, values):
+    """Offer names already in use, so one group is not spelled two ways."""
+    completer = QCompleter(sorted({v for v in values if v}, key=str.casefold), edit)
+    completer.setCaseSensitivity(Qt.CaseInsensitive)
+    completer.setFilterMode(Qt.MatchContains)
+    edit.setCompleter(completer)
+    return edit
 
 
 def size_text(spacing):
@@ -52,15 +76,22 @@ def current_preset(window, name, key=None):
 
 
 class RecordDialog(QDialog):
-    """Save the current setup or look, or edit a saved record."""
+    """Save a setup or look, or edit a saved record.
 
-    def __init__(self, parent, microscope, existing=None):
+    A new profile describes the open image, another TIFF given as info, or with
+    typed=True whatever the user enters.
+    """
+
+    def __init__(self, parent, microscope, existing=None, *, info=None, typed=False, place=("", "")):
         super().__init__(parent)
-        self.setWindowTitle("Microscope profile" if microscope else "Appearance preset")
-        self.setMinimumWidth(px(480))
+        self.setWindowTitle("Microscope profile" if microscope else "Scale bar preset")
+        self.setMinimumWidth(px(500))
         self.window = parent
         self.existing = existing
         self.microscope = microscope
+        self.from_image = microscope and not (existing or info or typed)
+        self.info = info or (parent.image.info if self.from_image else None)
+        self.place = place
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 18, 20, 16)
         layout.setSpacing(12)
@@ -71,7 +102,7 @@ class RecordDialog(QDialog):
         form.addRow("Name", self.name)
         self.current = QCheckBox("Replace pixel size with the open image's" if microscope
                                  else "Replace look with the current one")
-        self.current.setChecked(existing is None)
+        self.current.setChecked(not microscope and existing is None)
         self.fields = {}
         if microscope:
             self.add_setup(form, layout)
@@ -94,16 +125,20 @@ class RecordDialog(QDialog):
         """Ask for the few fields that identify a setup. Everything else is optional."""
         window, existing = self.window, self.existing
         settings = window.settings
-        meta = window.image.info.acquisition
-        candidate = window.calibration.candidate
-        found = fingerprint(window.image.info)
-        # A facility used by every saved profile is almost certainly this one too.
-        places = {p.facility for p in settings.profiles}
-        values = {"instrument": meta.instrument or meta.device, "objective": found.objective,
-                  "zoom": meta.zoom, "facility": places.pop() if len(places) == 1 else "",
-                  "configuration": f"Binning {meta.binning}" if meta.binning else "",
-                  "source": candidate.source if candidate else "Manual entry"}
-        base = existing or window.calibration.profile
+        values = {"source": "Calibrated manually"}
+        if self.info:
+            meta = self.info.acquisition
+            values.update(instrument=meta.instrument or meta.device, objective=fingerprint(self.info).objective,
+                          zoom=meta.zoom, configuration=f"Binning {meta.binning}" if meta.binning else "")
+            if not self.from_image and meta.spacing:
+                values["source"] = meta.source
+        if self.from_image and window.calibration.candidate:
+            values["source"] = window.calibration.candidate.source
+        # A collection used by every saved profile is almost certainly this one too.
+        used = {p.collection for p in settings.profiles}
+        values["collection"] = self.place[0] or (used.pop() if len(used) == 1 else "")
+        values["instrument"] = values.get("instrument") or self.place[1]
+        base = existing or (window.calibration.profile if self.from_image else None)
         if base:
             values.update(vars(base))
         extra = QWidget()
@@ -111,8 +146,9 @@ class RecordDialog(QDialog):
         more.setContentsMargins(0, 0, 0, 0)
         more.setVerticalSpacing(10)
         for key, title, hint in (
-                ("instrument", "Microscope", "Such as Stellari 8"), ("objective", "Objective", "Such as 40x"),
-                ("zoom", "Scan zoom", "Optional"), ("facility", "Facility", "Optional"),
+                ("collection", "Collection", "Optional, such as a lab or imaging center"),
+                ("instrument", "Microscope", "Such as Stellaris 8"), ("objective", "Objective", "Such as 40x"),
+                ("zoom", "Scan zoom", "Optional"),
                 ("configuration", "Setup", "Binning, adapter, scan mode"),
                 ("source", "Size source", "How the pixel size was verified"),
                 ("verified_on", "Verified on", "YYYY-MM-DD"), ("notes", "Notes", "Optional")):
@@ -120,20 +156,35 @@ class RecordDialog(QDialog):
             if values.get(key) is not None:
                 edit.setText(str(values[key]))
             self.fields[key] = edit
-            (form if key in ("instrument", "objective", "zoom") else more).addRow(title, edit)
+            (form if key in ("collection", "instrument", "objective", "zoom") else more).addRow(title, edit)
+        for key in ("collection", "instrument"):
+            suggest(self.fields[key], (getattr(p, key) for p in settings.profiles))
+        self.size, self.dimensions = field("In µm/px, such as 0.1625"), field("Optional, such as 2048 × 2048")
+        self.known, self.shown = None, ""  # Exact pixel size behind the text first shown
+        if not self.from_image:
+            self.known = existing.spacing if existing else self.info and self.info.acquisition.spacing
+            if self.known:
+                self.shown = size_text(self.known).split(" µm")[0]
+                self.size.setText(self.shown)
+            form.addRow("Pixel size", self.size)
+            self.size.textChanged.connect(self.size_changed)
+            if existing and existing.fingerprint is None or not (existing or self.info):
+                if existing and existing.reference_size:
+                    self.dimensions.setText(pixels(existing.reference_size))
+                form.addRow("Image size", self.dimensions)
+                self.dimensions.textChanged.connect(self.describe)
         self.preset = QComboBox()
         self.preset.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.preset.addItem("New from current scale bar", NEW)
         self.preset.addItem("None", "")
         linked = settings.preset(base) if base else None
         for item in sorted(settings.presets, key=lambda p: p.name.casefold()):
-            if item.profile_id not in settings.archived or item == linked:
-                self.preset.addItem(preset_text(item).removeprefix("Preset · "), item.profile_id)
-        if linked or existing:
+            self.preset.addItem(preset_text(item).removeprefix("Preset · "), item.profile_id)
+        if linked or not self.from_image:
             self.preset.setCurrentIndex(self.preset.findData(linked.profile_id if linked else ""))
         self.preset.setToolTip("Applied together with this profile")
         form.addRow("Scale bar preset", self.preset)
-        if existing:
+        if existing and window.image is not None:
             more.addRow(self.current)
         disclosure = QPushButton("More ▸", objectName="disclosure")
         disclosure.setCheckable(True)
@@ -147,40 +198,70 @@ class RecordDialog(QDialog):
         if existing is None:
             for key in ("instrument", "objective", "zoom"):
                 self.fields[key].textChanged.connect(self.suggest_name)
+            self.dimensions.textChanged.connect(self.suggest_name)
             self.suggest_name()
+
+    def size_changed(self, text):
+        """A typed size no longer comes from the file."""
+        source = self.fields["source"]
+        if self.info and self.known and not source.isModified():
+            source.setText(self.info.acquisition.source if text == self.shown else "Calibrated manually")
+        self.describe()
 
     def suggest_name(self):
         # Follow the fields until the user types a name of their own.
         if not self.name.isModified():
             scope, objective, zoom = (self.fields[key].text().strip()
                                       for key in ("instrument", "objective", "zoom"))
-            info = self.window.image.info
+            try:
+                size = (self.info.width, self.info.height) if self.info else parse_dimensions(self.dimensions.text())
+            except ValueError:
+                size = None
             # One objective can scan many image sizes, each with its own pixel size.
             self.name.setText(" · ".join(filter(None, (
-                scope, lens(objective), zoom and f"zoom {zoom}",
-                pixels((info.width, info.height), tight=True)))))
+                scope, lens(objective), zoom and f"zoom {zoom}", pixels(size, tight=True)))))
 
-    def describe(self):
+    def measure(self):
+        """Return pixel size, image size and file evidence as currently chosen."""
+        if self.from_image or self.current.isChecked():
+            info = self.window.image.info
+            if self.window.editor.spacing is None:
+                raise ValueError("Set a verified pixel size before saving.")
+            return self.window.editor.spacing, (info.width, info.height), fingerprint(info)
+        text = self.size.text().strip()
+        spacing = self.known if text == self.shown else None
+        if spacing is None:
+            if not text:
+                raise ValueError("Enter the verified pixel size in µm/px.")
+            values = [number(part, "pixel size") for part in re.split("[x×]", text, flags=re.I)]
+            if len(values) > 2:
+                raise ValueError("Enter one pixel size, or X × Y.")
+            spacing = Spacing(values[0], values[-1])
+        if self.info:
+            return spacing, (self.info.width, self.info.height), fingerprint(self.info)
+        if self.existing and self.existing.fingerprint:
+            return spacing, self.existing.reference_size, self.existing.fingerprint
+        return spacing, parse_dimensions(self.dimensions.text()), None
+
+    def describe(self, *_):
         self.warning.hide()
         if not self.microscope:
-            self.summary.setText("Includes the look, panel width and any bar length you typed.")
+            self.summary.setText("Includes the look and any bar length you typed.")
             return
-        info = self.window.image.info
-        if self.current.isChecked():
-            self.spacing = self.window.editor.spacing
-            self.reference = (info.width, info.height)
-            self.fingerprint = fingerprint(info)
-        else:
-            self.spacing = self.existing.spacing
-            self.reference = self.existing.reference_size
-            self.fingerprint = self.existing.fingerprint
-        if self.spacing is None:
-            self.summary.setText("Set a verified pixel size before saving.")
+        self.size.setEnabled(not self.current.isChecked())
+        self.dimensions.setEnabled(not self.current.isChecked())
+        try:
+            spacing, reference, evidence = self.measure()
+        except ValueError as error:
+            self.summary.setText(str(error))
             return
-        reference = f"{pixels(self.reference)} px" if self.reference else "unknown image size"
-        self.summary.setText(f"{size_text(self.spacing)}   ·   {reference}")
-        sampling = self.fingerprint and self.fingerprint.sampling
-        if sampling and not close(sampling, self.spacing):
+        size = f"{pixels(reference)} px" if reference else "any image size"
+        self.summary.setText(f"{size_text(spacing)}   ·   {size}")
+        if evidence is None:
+            self.summary.setText(self.summary.text() + "\nChoose this profile by hand. Only a profile made from an "
+                                 "image can recognise later images.")
+        sampling = evidence and evidence.sampling
+        if sampling and not close(sampling, spacing):
             # A wrong profile would apply itself to every matching image.
             self.warning.setText(f"The file suggests {sampling.x:.4g} µm/px. Check the pixel size "
                                  "before saving. This profile will apply automatically.")
@@ -198,15 +279,16 @@ class RecordDialog(QDialog):
                 values["zoom"] = float(values["zoom"]) if values["zoom"] else None
                 when = values["verified_on"]
                 values["verified_on"] = date.fromisoformat(when) if when else None
-                values["source"] = values["source"] or "Manual entry"
+                values["source"] = values["source"] or "Calibrated manually"
+                spacing, reference, evidence = self.measure()
                 preset_id = self.preset.currentData()
                 if preset_id == NEW:
                     # One look suits every scan size, so its name leaves the size out.
-                    look = name.removesuffix(" · " + pixels(self.reference, tight=True))
+                    look = name.removesuffix(" · " + pixels(reference, tight=True))
                     preset = settings.unique(current_preset(window, look))
                     settings, preset_id = settings.put(preset), preset.profile_id
-                item = CalibrationProfile(name=name, spacing=self.spacing, reference_size=self.reference,
-                                          fingerprint=self.fingerprint, preset_id=preset_id,
+                item = CalibrationProfile(name=name, spacing=spacing, reference_size=reference,
+                                          fingerprint=evidence, preset_id=preset_id,
                                           profile_id=key, **values)
             elif self.current.isChecked():
                 item = current_preset(window, name, key)
@@ -218,261 +300,520 @@ class RecordDialog(QDialog):
             return
         if window.save_settings(settings):
             if self.microscope:
-                window.profile_saved(item, new=self.existing is None)
+                window.profile_saved(item, new=self.from_image)
+            self.item = item
             self.accept()
 
 
+class MoveDialog(QDialog):
+    """Choose where profiles belong. New names create a new group."""
+
+    def __init__(self, parent, profiles, settings):
+        super().__init__(parent)
+        self.setWindowTitle("Move profiles")
+        self.setMinimumWidth(px(420))
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 18, 20, 16)
+        layout.setSpacing(12)
+        count = len(profiles)
+        layout.addWidget(QLabel(f"Move {count} profiles to" if count > 1 else "Move this profile to"))
+        form = QFormLayout()
+        form.setVerticalSpacing(10)
+        layout.addLayout(form)
+        places = {p.collection for p in profiles}
+        self.collection = suggest(field("No collection"), (p.collection for p in settings.profiles))
+        self.collection.setText(places.pop() if len(places) == 1 else "")
+        self.instrument = suggest(field("Keep the current microscope"), (p.instrument for p in settings.profiles))
+        form.addRow("Collection", self.collection)
+        form.addRow("Microscope", self.instrument)
+        buttons = QDialogButtonBox(QDialogButtonBox.Cancel)
+        buttons.addButton("Move", QDialogButtonBox.AcceptRole).setDefault(True)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def place(self):
+        result = {"collection": self.collection.text().strip()}
+        if self.instrument.text().strip():
+            result["instrument"] = self.instrument.text().strip()
+        return result
+
+
+class Row(QTreeWidgetItem):
+    """Sort by value, so 4x comes before 10x and 0.2 before 1.1."""
+
+    def __lt__(self, other):
+        column = self.treeWidget().sortColumn()
+        return self.data(column, SORT) < other.data(column, SORT)
+
+
 class LibraryDialog(QDialog):
-    """Browse Facility → Microscope → profile, with setups that fit the open image first."""
+    """Collection → Microscope → Profile on the left, records in the middle, details on the right."""
+
+    # Titles and widths. The name takes the remaining space.
+    COLUMNS = {"profiles": (("Name", 0), ("Microscope", 140), ("Objective", 92), ("Zoom", 66),
+                            ("Image size", 108), ("µm/px", 78)),
+               "presets": (("Name", 0), ("Length", 90), ("Position", 120), ("Label", 80), ("Used by", 84))}
 
     def __init__(self, parent, microscope, selected=None):
         super().__init__(parent)
         self.window = parent
-        self.microscope = microscope
-        self.kind = "profiles" if microscope else "presets"
-        self.item = None
-        self.setWindowTitle("Microscope profiles" if microscope else "Appearance presets")
-        self.resize(px(620), px(640))
+        self.item, self.items, self.rows = None, [], []
+        self.group = ALL
+        self.setWindowTitle("Profiles and presets")
+        room = self.screen().availableSize()
+        self.resize(min(px(1280), room.width()), min(px(680), room.height()))
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 18, 20, 16)
         layout.setSpacing(12)
-        self.search = field(f"Search {self.kind}")
-        layout.addWidget(self.search)
-        self.tree = QTreeWidget()
-        self.tree.setColumnCount(2)
-        self.tree.setHeaderHidden(True)
-        self.tree.setRootIsDecorated(microscope)
-        self.tree.header().setStretchLastSection(False)
-        self.tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
-        self.tree.header().setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        layout.addWidget(self.tree, 1)
+
+        top = QHBoxLayout()
+        self.kinds = QButtonGroup(self)
+        self.tabs = {}
+        for value, title in ((True, "Profiles"), (False, "Scale bar presets")):
+            tab = QPushButton(title, objectName="segment")
+            tab.setCheckable(True)
+            tab.setAutoDefault(False)
+            tab.clicked.connect(lambda checked=False, v=value: self.show_kind(v))
+            self.kinds.addButton(tab)
+            self.tabs[value] = tab
+            top.addWidget(tab)
+        top.addSpacing(12)
+        self.search = field("Search")
+        self.search.textChanged.connect(self.searched)
+        top.addWidget(self.search, 1)
+        self.new = QPushButton("+ New", objectName="action")
+        self.new_menu = QMenu(self.new)
+        self.new.setMenu(self.new_menu)
+        self.library = QPushButton("Library", objectName="action")
+        menu = QMenu(self.library)
+        self.fill_menu(menu)
+        self.library.setMenu(menu)
+        for button in (self.new, self.library):
+            button.setAutoDefault(False)
+            top.addWidget(button)
+        layout.addLayout(top)
+
+        body = QHBoxLayout()
+        body.setSpacing(14)
+        layout.addLayout(body, 1)
+        self.side = QWidget()
+        fix(self.side, 215)
+        side = QVBoxLayout(self.side)
+        side.setContentsMargins(0, 0, 0, 0)
+        self.groups = QTreeWidget()
+        self.groups.setColumnCount(2)
+        self.groups.setHeaderHidden(True)
+        self.groups.setIndentation(px(16))
+        self.groups.header().setStretchLastSection(False)
+        self.groups.header().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.groups.header().setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        self.groups.currentItemChanged.connect(self.group_chosen)
+        side.addWidget(self.groups, 1)
+        self.rename_button = action("Rename…", self.rename)
+        side.addWidget(self.rename_button)
+        body.addWidget(self.side)
+
+        middle = QVBoxLayout()
+        body.addLayout(middle, 1)
+        self.table = QTreeWidget()
+        self.table.setRootIsDecorated(False)
+        self.table.setUniformRowHeights(True)
+        self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.table.header().setSectionsMovable(False)
+        self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.table.itemSelectionChanged.connect(self.select_record)
+        self.table.itemDoubleClicked.connect(self.activate)
+        middle.addWidget(self.table, 1)
+        self.empty = QWidget()
+        blank = QVBoxLayout(self.empty)
+        blank.addStretch()
+        self.empty_text = QLabel(objectName="muted", alignment=Qt.AlignCenter)
+        self.empty_text.setWordWrap(True)
+        blank.addWidget(self.empty_text)
+        self.empty_import = action("Import…", self.import_file)
+        blank.addWidget(self.empty_import, 0, Qt.AlignCenter)
+        blank.addStretch()
+        middle.addWidget(self.empty, 1)
+        bulk = QHBoxLayout()
+        self.count = QLabel(objectName="muted")
+        bulk.addWidget(self.count, 1)
+        self.move_button = action("Move to…", self.move_records)
+        self.export_button = action("Export…", lambda: self.export_file(self.selected()))
+        self.delete_button = action("Delete…", self.delete)
+        for button in (self.move_button, self.export_button, self.delete_button):
+            bulk.addWidget(button)
+        middle.addLayout(bulk)
+
         self.panel = QFrame(objectName="card")
+        fix(self.panel, 310)
         inside = QVBoxLayout(self.panel)
-        inside.setContentsMargins(16, 12, 16, 14)
-        inside.setSpacing(10)
+        inside.setContentsMargins(16, 14, 16, 14)
+        inside.setSpacing(12)
         self.title = QLabel(objectName="heading")
         self.title.setTextFormat(Qt.PlainText)
         self.title.setWordWrap(True)
         inside.addWidget(self.title)
         self.facts = QGridLayout()
         self.facts.setHorizontalSpacing(14)
-        self.facts.setVerticalSpacing(7)
+        self.facts.setVerticalSpacing(8)
         self.facts.setColumnStretch(1, 1)
-        self.facts.setColumnStretch(3, 1)
         inside.addLayout(self.facts)
+        inside.addStretch()
         self.warning = QLabel(objectName="warning")
         self.warning.setWordWrap(True)
         inside.addWidget(self.warning)
-        layout.addWidget(self.panel)
         self.history = QComboBox()
-        for text, value in (("How does this image relate to the saved setup?", ""),
+        self.history.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        for text, value in (("How does this image relate?", ""),
                             ("Smaller area, same pixel size (crop or scan region)", "crop"),
                             ("Same field, other pixel count (rescan or resize)", "resize"),
                             ("Cropped, then resized", "crop_resize")):
             self.history.addItem(text, value)
-        layout.addWidget(self.history)
+        self.history.view().setMinimumWidth(px(420))
+        self.history.currentIndexChanged.connect(self.update_choice)
+        inside.addWidget(self.history)
         self.crop = field("Crop width × height before resizing")
-        layout.addWidget(self.crop)
+        inside.addWidget(self.crop)
         row = QHBoxLayout()
-        layout.addLayout(row)
         self.edit_button = action("Edit…", self.edit)
         self.copy_button = action("Duplicate…", self.duplicate)
-        self.archive_button = action("Archive", self.archive)
-        for button in (self.edit_button, self.copy_button, self.archive_button):
-            row.addWidget(button)
-        self.library = QPushButton("Library", objectName="action")
-        menu = QMenu(self.library)
-        self.fill_menu(menu)
-        self.library.setMenu(menu)
-        row.addWidget(self.library)
-        row.addStretch()
-        self.apply_button = QPushButton("Apply", objectName="export")
-        fix(self.apply_button, 104)
+        row.addWidget(self.edit_button)
+        row.addWidget(self.copy_button)
+        inside.addLayout(row)
+        self.apply_button = QPushButton("Apply to image", objectName="export")
         self.apply_button.clicked.connect(self.apply)
-        row.addWidget(self.apply_button)
-        for button in (self.edit_button, self.copy_button, self.archive_button, self.library):
+        inside.addWidget(self.apply_button)
+        body.addWidget(self.panel)
+        for button in (self.rename_button, self.empty_import, self.move_button, self.export_button,
+                       self.delete_button, self.edit_button, self.copy_button):
             button.setAutoDefault(False)
-        self.tree.currentItemChanged.connect(self.select_record)
-        self.tree.itemDoubleClicked.connect(self.activate)
-        self.history.currentIndexChanged.connect(self.update_choice)
-        self.search.textChanged.connect(lambda _: self.reload())
-        self.archived.toggled.connect(lambda _: self.reload())
-        preferred = selected or (parent.calibration.profile if microscope else None)
-        self.reload(preferred)
+        QShortcut(QKeySequence.Delete, self.table, activated=self.delete, context=Qt.WidgetShortcut)
+        self.show_kind(microscope, selected or (parent.calibration.profile if microscope else None))
 
     def fill_menu(self, menu):
         menu.addAction("Import…").triggered.connect(self.import_file)
         self.export_one = menu.addAction("Export selected…")
-        self.export_one.triggered.connect(lambda: self.export_file([self.item]))
-        menu.addAction("Export all…").triggered.connect(
-            lambda: self.export_file(getattr(self.window.settings, self.kind)))
-        menu.addAction("Open folder").triggered.connect(self.open_folder)
+        self.export_one.triggered.connect(lambda: self.export_file(self.selected()))
+        self.export_all = menu.addAction("Export all…")
+        self.export_all.triggered.connect(lambda: self.export_file(getattr(self.window.settings, self.kind)))
         menu.addSeparator()
-        self.archived = menu.addAction("Show archived only")
-        self.archived.setCheckable(True)
+        menu.addAction("Open folder").triggered.connect(self.open_folder)
 
-    def leaf(self, parent, item, grouped=False):
-        if self.microscope:
-            # Add identifying facts that a custom name leaves out.
-            facts = (lens(item.objective), f"zoom {item.zoom:g}" if item.zoom else "",
-                     pixels(item.reference_size, tight=True))
-            name = " · ".join([item.name, *(x for x in facts if x and x not in item.name)])
-            if grouped and item.instrument:
-                name = name.removeprefix(item.instrument + " · ")
-            side = f"{format_length(item.spacing.x)} µm/px"
+    def show_kind(self, microscope, preferred=None):
+        """Switch between profiles and presets."""
+        self.microscope = microscope
+        self.kind = "profiles" if microscope else "presets"
+        self.tabs[microscope].setChecked(True)
+        self.item = None
+        self.new_menu.clear()
+        if microscope:
+            self.new_open = self.new_menu.addAction("From the open image…", lambda: self.create())
+            self.new_open.setEnabled(self.window.image is not None)
+            self.new_menu.addAction("From a TIFF…", self.create_from_file)
+            self.new_menu.addAction("Enter by hand…", lambda: self.create(typed=True))
         else:
-            name = item.name
-            side = f"{format_length(item.length)} {item.unit}" if item.length is not None else "Auto length"
-        row = QTreeWidgetItem(parent, [name, side])
-        row.setData(0, Qt.UserRole, item.profile_id)
-        row.setForeground(1, QColor("#a2aebb"))
-        self.rows.append((item, row))
+            self.new_menu.addAction("From the current scale bar…", lambda: self.create())
+        self.side.setVisible(microscope)
+        self.move_button.setVisible(microscope)
+        columns = self.COLUMNS[self.kind]
+        self.table.setSortingEnabled(False)
+        self.table.clear()
+        self.table.setColumnCount(len(columns))
+        self.table.setHeaderLabels([title for title, _ in columns])
+        header = self.table.header()
+        header.setStretchLastSection(False)
+        for column, (_, width) in enumerate(columns):
+            header.setSectionResizeMode(column, QHeaderView.Interactive if width else QHeaderView.Stretch)
+            if width:
+                header.resizeSection(column, px(width))
+        # No arrow until a column is clicked: microscopes in order, low magnification first.
+        header.setSortIndicator(-1, Qt.AscendingOrder)
+        self.table.setSortingEnabled(True)
+        with QSignalBlocker(self.search):
+            self.search.clear()
+        self.search.setPlaceholderText(f"Search {self.kind}")
+        matches = self.window.matches
+        self.group = FITS if microscope and not preferred and (matches.exact or matches.possible) else ALL
+        self.reload(preferred)
 
-    def group(self, parent, title):
-        row = QTreeWidgetItem(parent, [title])
-        row.setFlags(Qt.ItemIsEnabled)  # Groups expand but cannot be applied
-        font = row.font(0)
-        font.setBold(True)
-        row.setFont(0, font)
-        return row
+    def in_group(self, item, group=None):
+        kind, *place = group or self.group
+        if kind == "fits":
+            return item in self.window.matches.exact + self.window.matches.possible
+        return tuple(place) == (item.collection.casefold(), item.instrument.casefold())[:len(place)]
 
-    def reload(self, preferred=None):
-        """Rebuild the tree and keep the current record selected where possible."""
-        settings, query = self.window.settings, self.search.text().casefold().strip()
-        preferred = preferred or self.item
-        self.tree.blockSignals(True)
-        self.tree.clear()
-        self.rows = []
-        self.items = []
+    def found(self):
+        """Everything that contains the search text, in natural order."""
+        query, settings = self.search.text().casefold().strip(), self.window.settings
+        result = []
         for item in getattr(settings, self.kind):
-            if (item.profile_id in settings.archived) != self.archived.isChecked():
-                continue
             terms = [item.name]
             if self.microscope:
-                terms += [item.facility, item.instrument, item.objective, item.configuration,
-                          item.source, item.notes]
+                terms += [item.collection, item.instrument, item.objective, item.configuration,
+                          item.source, item.notes, format_length(item.spacing.x), pixels(item.reference_size, tight=True)]
             if query in " ".join(terms).casefold():
-                self.items.append(item)
-        fitting = []
+                result.append(item)
         if self.microscope:
-            # Numeric order puts 4x before 10x within one microscope.
-            self.items.sort(key=lambda p: (p.facility.casefold(), p.instrument.casefold(),
-                                           -p.spacing.x, p.name.casefold()))
-            matches = self.window.matches
-            fitting = [p for p in self.items if p in matches.exact + matches.possible]
-            if fitting:
-                top = self.group(self.tree, "Fits this image")
-                for item in fitting:
-                    self.leaf(top, item)
-            places, scopes = {}, {}
-            for item in self.items:
-                place = item.facility.casefold()
-                scope = place, item.instrument.casefold()
-                if place not in places:
-                    places[place] = self.group(self.tree, item.facility or "No facility")
-                if scope not in scopes:
-                    scopes[scope] = self.group(places[place], item.instrument or "Unknown microscope")
-                self.leaf(scopes[scope], item, grouped=True)
-        else:
-            self.items.sort(key=lambda p: p.name.casefold())
-            for item in self.items:
-                self.leaf(self.tree, item)
-        self.tree.expandAll()
-        self.tree.blockSignals(False)
+            # Coarse to fine puts 4x before 10x within one microscope.
+            return sorted(result, key=lambda p: (p.collection.casefold(), p.instrument.casefold(),
+                                                 -p.spacing.x, p.name.casefold()))
+        return sorted(result, key=lambda p: p.name.casefold())
+
+    def searched(self):
+        if self.search.text().strip():
+            self.group = ALL  # Search the whole library, not only the open group
+        self.reload()
+
+    def reload(self, preferred=None):
+        """Rebuild the lists and keep the current record selected where possible."""
+        preferred = preferred or self.item
+        found = self.found()
+        if self.microscope:
+            self.show_groups(found)
+        self.items = [p for p in found if not self.microscope or self.group == ALL or self.in_group(p)]
+        with QSignalBlocker(self.table):
+            self.table.clear()
+            self.rows = [(item, self.add_row(item)) for item in self.items]
+        self.fit_columns()
+        everything = getattr(self.window.settings, self.kind)
+        self.table.setVisible(bool(self.items))
+        self.empty.setVisible(not self.items)
+        self.empty_import.setVisible(not everything)
+        self.empty_text.setText(
+            "Nothing matches this search." if everything else
+            "No profiles yet.\nImport a file, or save one from an image with + New." if self.microscope else
+            "No presets yet.\nImport a file, or save the current scale bar with + New.")
+        self.export_all.setEnabled(bool(everything))
         # Never preselect an unrelated profile. A search result or a fit is deliberate.
         key = preferred.profile_id if preferred else ""
         row = next((r for p, r in self.rows if p.profile_id == key), None)
-        if row is None and self.rows and (query or not self.microscope or len(fitting) == 1):
-            row = self.rows[0][1]
-        self.tree.setCurrentItem(row)
+        if row is None and self.rows and (self.search.text().strip() or not self.microscope
+                                          or self.group == FITS and len(self.rows) == 1):
+            row = self.table.topLevelItem(0)
+        if row:
+            with QSignalBlocker(self.table):
+                self.table.setCurrentItem(row)
         self.select_record()
 
-    def select(self, item):
-        self.tree.setCurrentItem(next(r for p, r in self.rows if p.profile_id == item.profile_id))
+    def fit_columns(self):
+        """Leave out what says nothing here, so names stay readable."""
+        if self.microscope:
+            self.table.setColumnHidden(1, len(self.group) == 3 or self.width() < px(1180))
+            self.table.setColumnHidden(3, not any(p.zoom for p in self.items))
+            self.table.setColumnHidden(4, self.width() < px(1060))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.fit_columns()
+
+    def show_groups(self, found):
+        """List collections and their microscopes with the number of profiles in each."""
+        names, counts = {}, Counter()
+        for p in found:
+            place = p.collection.casefold(), p.instrument.casefold()
+            names.setdefault(("place", place[0]), p.collection or "No collection")
+            names.setdefault(("place", *place), p.instrument or "Unknown microscope")
+            counts.update([("place", place[0]), ("place", *place)])
+        self.group_names = names
+        with QSignalBlocker(self.groups):
+            folded = {self.group_of(self.groups.topLevelItem(i)) for i in range(self.groups.topLevelItemCount())
+                      if self.groups.topLevelItem(i).childCount() and not self.groups.topLevelItem(i).isExpanded()}
+            self.groups.clear()
+            rows = {ALL: QTreeWidgetItem(self.groups, ["All profiles", str(len(found))])}
+            if self.window.image is not None:
+                fits = sum(self.in_group(p, FITS) for p in found)
+                rows[FITS] = QTreeWidgetItem(self.groups, ["Fits this image", str(fits)])
+            for key in sorted(names):
+                parent = rows[key[:2]] if len(key) == 3 else self.groups
+                rows[key] = QTreeWidgetItem(parent, [names[key], str(counts[key])])
+            for key, row in rows.items():
+                row.setData(0, Qt.UserRole, key)
+                row.setToolTip(0, row.text(0))
+                row.setForeground(1, QColor("#a2aebb"))
+                row.setTextAlignment(1, Qt.AlignRight | Qt.AlignVCenter)
+                row.setExpanded(key not in folded)
+                if key[0] == "place" and len(key) == 2:
+                    font = row.font(0)
+                    font.setBold(True)
+                    row.setFont(0, font)
+            if self.group not in rows:
+                self.group = ALL
+            self.groups.setCurrentItem(rows[self.group])
+        self.group_rows = rows
+        self.rename_button.setEnabled(self.group[0] == "place")
+
+    @staticmethod
+    def group_of(row):
+        return tuple(row.data(0, Qt.UserRole))
+
+    def group_chosen(self, row, _):
+        if row:
+            self.group = self.group_of(row)
+            self.reload()
+
+    def add_row(self, item):
+        if self.microscope:
+            glass = lens(item.objective)
+            power = re.match(r"[\d.]+", glass)
+            size = item.reference_size
+            cells = [(item.name, item.name.casefold()), (item.instrument or "—", item.instrument.casefold()),
+                     (glass or "—", (float(power[0]) if power else 0, glass.casefold())),
+                     (f"{item.zoom:g}" if item.zoom else "—", item.zoom or 0),
+                     (pixels(size, tight=True) or "Any", size[0] * size[1] if size else 0),
+                     (f"{item.spacing.x:.4g}", item.spacing.x)]
+        else:
+            style, users = item.style, self.users(item)
+            length = f"{format_length(item.length)} {item.unit}" if item.length is not None else "Auto"
+            cells = [(item.name, item.name.casefold()),
+                     (length, convert_length(item.length, item.unit) if item.length is not None else 0),
+                     (style.corner.replace("-", " ").capitalize(), style.corner),
+                     (style.label_side.capitalize() if style.label else "Off", style.label_side if style.label else ""),
+                     (str(users or "—"), users)]
+        row = Row([text for text, _ in cells])
+        for column, (_, key) in enumerate(cells):
+            row.setData(column, SORT, key)
+        row.setData(0, Qt.UserRole, item.profile_id)
+        for column, (text, _) in enumerate(cells):
+            row.setToolTip(column, text)
+        self.table.addTopLevelItem(row)
+        return row
+
+    def users(self, preset):
+        return sum(p.preset_id == preset.profile_id for p in self.window.settings.profiles)
+
+    def select(self, *items):
+        """Select records, leaving the group if they are not in it."""
+        ids = {item.profile_id for item in items}
+        if not ids <= {p.profile_id for p in self.items}:
+            self.group = ALL
+            self.reload()
+        with QSignalBlocker(self.table):
+            self.table.clearSelection()
+            for item, row in self.rows:
+                if item.profile_id in ids:
+                    self.table.setCurrentItem(row) if len(ids) == 1 else row.setSelected(True)
+        self.select_record()
+
+    def selected(self):
+        return [item for item, row in self.rows if row.isSelected()]
 
     def select_record(self, *_):
         # A crop or resize answer refers to one record and one image only.
-        row = self.tree.currentItem()
-        key = row.data(0, Qt.UserRole) if row else None
-        self.item = next((p for p in self.items if p.profile_id == key), None)
+        chosen = self.selected()
+        self.item = chosen[0] if len(chosen) == 1 else None
         # The file itself can show that it is the same field at another pixel count.
-        known = self.microscope and self.item and rescanned(self.item, self.window.image.info)
+        image = self.window.image
+        known = self.microscope and self.item and image and rescanned(self.item, image.info)
         self.history.setCurrentIndex(self.history.findData("resize" if known else ""))
         self.crop.clear()
         self.update_choice()
 
     def resized(self):
-        info = self.window.image.info
-        return bool(self.microscope and self.item and self.item.reference_size
-                    and self.item.reference_size != (info.width, info.height))
+        image = self.window.image
+        return bool(self.microscope and self.item and image and self.item.reference_size
+                    and self.item.reference_size != (image.info.width, image.info.height))
 
     def show_facts(self, title, rows):
-        """Lay out labelled values, two per line unless a value needs the full width."""
+        """Lay out labelled values."""
         self.title.setText(title)
         while self.facts.count():
             widget = self.facts.takeAt(0).widget()
             widget.hide()
             widget.deleteLater()
         self.values = {}
-        line = column = 0
-        for name, value, wide in rows:
-            if wide and column:
-                line, column = line + 1, 0
+        for line, (name, value) in enumerate(rows):
             label, text = QLabel(name, objectName="muted"), QLabel(str(value or "—"))
             text.setTextFormat(Qt.PlainText)
             text.setWordWrap(True)
-            self.facts.addWidget(label, line, column, Qt.AlignTop)
-            self.facts.addWidget(text, line, column + 1, 1, 3 if wide else 1, Qt.AlignTop)
+            self.facts.addWidget(label, line, 0, Qt.AlignTop)
+            self.facts.addWidget(text, line, 1, Qt.AlignTop)
             self.values[name] = text
-            column = 0 if wide or column else 2
-            line += column == 0
 
     def update_choice(self):
-        item, archived, resized = self.item, self.archived.isChecked(), self.resized()
-        history = self.history.currentData()
-        self.archive_button.setText("Restore" if archived else "Archive")
-        for button in (self.edit_button, self.copy_button, self.archive_button):
+        item, resized, chosen = self.item, self.resized(), self.selected()
+        image, history = self.window.image, self.history.currentData()
+        for button in (self.edit_button, self.copy_button):
             button.setEnabled(item is not None)
-        self.export_one.setEnabled(item is not None)
+        for button in (self.move_button, self.export_button, self.delete_button, self.export_one):
+            button.setEnabled(bool(chosen))
+        noun = self.kind if len(self.items) != 1 else self.kind[:-1]
+        self.count.setText(f"{len(chosen)} selected" if len(chosen) > 1 else f"{len(self.items)} {noun}")
         self.history.setVisible(resized)
         self.crop.setVisible(resized and history == "crop_resize")
-        self.apply_button.setEnabled(bool(item and not archived and (history or not resized)))
+        self.apply_button.setEnabled(bool(item and (history or not resized) and image))
+        self.apply_button.setToolTip("" if image else "Open an image first")
         self.warning.hide()
         if item is None:
-            self.show_facts(f"Choose one of your {self.kind}" if self.items else "No matching entries", [])
+            self.show_facts(f"{len(chosen)} {self.kind} selected" if chosen else
+                            f"Choose one of your {self.kind}" if self.items else "Nothing to show", [])
         elif self.microscope:
-            info = self.window.image.info
             preset = self.window.settings.preset(item)
-            field = ""
+            extent = ""
             if item.reference_size:
                 y = item.spacing.y and f"{item.spacing.y * item.reference_size[1]:.5g}"
-                field = f"{item.spacing.x * item.reference_size[0]:.5g} × {y or '?'} µm"
+                extent = f"{item.spacing.x * item.reference_size[0]:.5g} × {y or '?'} µm"
             self.show_facts(item.name, [
-                ("Objective", item.objective, True),
-                ("Image size", item.reference_size and f"{pixels(item.reference_size)} px", False),
-                ("Pixel size", size_text(item.spacing), False),
-                ("Field", field, False),
-                ("Zoom", item.zoom and f"{item.zoom:g}×", False),
-                ("Preset", preset and preset_text(preset).removeprefix("Preset · "), True),
-                ("Source", " · ".join(filter(None, (item.source, item.configuration))), True)])
-            differs = [] if resized else contradictions(item, info)
+                ("Collection", item.collection), ("Microscope", item.instrument), ("Objective", item.objective),
+                ("Zoom", item.zoom and f"{item.zoom:g}×"),
+                ("Image size", f"{pixels(item.reference_size)} px" if item.reference_size else "Any"),
+                ("Pixel size", size_text(replace(item.spacing, x=float(f"{item.spacing.x:.6g}"),
+                                                 y=item.spacing.y and float(f"{item.spacing.y:.6g}")))),
+                ("Field", extent),
+                ("Preset", preset and preset_text(preset).removeprefix("Preset · ")),
+                ("Recognises", "Matching images" if item.fingerprint else "Nothing, choose by hand"),
+                ("Source", item.source)]
+                + [(name, value) for name, value in (("Setup", item.configuration), ("Verified", item.verified_on),
+                                                     ("Notes", item.notes)) if value])
+            differs = [] if resized or not image else contradictions(item, image.info)
             if resized:
-                self.warning.setText(f"This image is {info.width} × {info.height} px.")
+                self.warning.setText(f"This image is {image.info.width} × {image.info.height} px.")
             elif differs:
                 self.warning.setText("Does not match this file. Different " + ", ".join(differs) + ".")
             self.warning.setVisible(bool(resized or differs))
         else:
-            style = item.style
+            style, users = item.style, self.users(item)
             length = f"{format_length(item.length)} {item.unit}" if item.length is not None else "Auto"
             self.show_facts(item.name, [
-                ("Length", length, False),
-                ("Position", style.corner.replace("-", " ").capitalize(), False),
-                ("Thickness", f"{style.thickness:.4g} {style.sizing}", False),
-                ("Label", f"{style.font_size:.4g} {style.sizing}, {style.label_side} bar" if style.label else "Off", False)])
+                ("Length", length),
+                ("Position", style.corner.replace("-", " ").capitalize()),
+                ("Thickness", f"{style.thickness:.4g} {style.sizing}"),
+                ("Label", f"{style.font_size:.4g} {style.sizing}, {style.label_side} bar" if style.label else "Off"),
+                ("Used by", f"{users} profile{'s' * (users != 1)}" if users else "No profiles")])
 
     def activate(self, *_):
         if self.apply_button.isEnabled():
             self.apply()
+        elif self.window.image is None and self.item:
+            self.edit()
+
+    def created(self, dialog):
+        """Show a record that was just saved, in whichever group it belongs to."""
+        if dialog.exec():
+            with QSignalBlocker(self.search):
+                self.search.clear()
+            self.reload()
+            self.select(dialog.item)
+
+    def create(self, **options):
+        if self.microscope and self.group[0] == "place":
+            # Start where the user is looking.
+            record = next((p for p in self.window.settings.profiles if self.in_group(p)), None)
+            if record:
+                options["place"] = record.collection, record.instrument if len(self.group) == 3 else ""
+        self.created(RecordDialog(self.window, self.microscope, **options))
+
+    def create_from_file(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Describe the setup of a TIFF", "",
+                                              "TIFF (*.tif *.tiff *.TIF *.TIFF)")
+        if not path:
+            return
+        try:
+            info = inspect_image(path)
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, "Cannot read TIFF", str(error))
+            return
+        self.create(info=info)
 
     def edit(self):
         if RecordDialog(self.window, self.microscope, self.item).exec():
@@ -480,13 +821,73 @@ class LibraryDialog(QDialog):
 
     def duplicate(self):
         copy = replace(self.item, profile_id=str(uuid4()), name=self.item.name + " copy")
-        if RecordDialog(self.window, self.microscope, copy).exec():
-            self.reload(copy)
+        self.created(RecordDialog(self.window, self.microscope, copy))
 
-    def archive(self):
-        if self.window.save_settings(self.window.settings.toggle_archive(self.item)):
-            self.window.library_changed()
+    def confirm(self, title, text, details, verb):
+        box = QMessageBox(QMessageBox.Question, title, text, QMessageBox.Cancel, self)
+        box.setTextFormat(Qt.PlainText)
+        box.setInformativeText(details)
+        yes = box.addButton(verb, QMessageBox.DestructiveRole)
+        box.setDefaultButton(QMessageBox.Cancel)
+        box.exec()
+        agreed = box.clickedButton() is yes
+        box.deleteLater()
+        return agreed
+
+    def store(self, settings):
+        """Save a change to several records and let open images follow it."""
+        window = self.window
+        if not window.save_settings(settings):
+            return False
+        applied = window.calibration.profile
+        updated = applied and next((p for p in settings.profiles if p.profile_id == applied.profile_id), None)
+        if updated and updated != applied:
+            window.profile_saved(updated, new=False)
+        else:
+            window.library_changed()
+        return True
+
+    def delete(self):
+        chosen = self.selected()
+        if not chosen:
+            return
+        what = f"“{chosen[0].name}”" if len(chosen) == 1 else f"{len(chosen)} {self.kind}"
+        if self.microscope:
+            details = "Open images keep their pixel size. This cannot be undone."
+        else:
+            users = sum(map(self.users, chosen))
+            details = (f"{users} profile{'s' * (users != 1)} will stay, without a preset. " if users else "") + \
+                "This cannot be undone."
+        if self.confirm("Delete", f"Delete {what}?", details, "Delete") and \
+                self.store(self.window.settings.remove(chosen)):
             self.item = None
+            self.reload()
+
+    def move_records(self):
+        chosen = self.selected()
+        dialog = MoveDialog(self, chosen, self.window.settings)
+        if chosen and dialog.exec() and self.store(self.window.settings.move(chosen, **dialog.place())):
+            self.reload()
+            self.select(*chosen)
+
+    def rename(self):
+        """Rename a collection, or a microscope inside its collection."""
+        group, current = self.group, self.group_names[self.group]
+        microscope = len(group) == 3
+        name, ok = QInputDialog.getText(self, "Rename", "Microscope name" if microscope else "Collection name",
+                                        QLineEdit.Normal, current)
+        name = name.strip()
+        if not ok or not name or name == current:
+            return
+        settings = self.window.settings
+        key = (*group[:2], name.casefold()) if microscope else ("place", name.casefold())
+        if key != group and any(self.in_group(p, key) for p in settings.profiles) and not self.confirm(
+                "Merge", f"“{name}” already exists.", "Put both together? Repeated names are numbered.", "Merge"):
+            return
+        # The search may hide some members, so rename all of them.
+        members = [p for p in settings.profiles if self.in_group(p)]
+        if self.store(settings.move(members, **{"instrument" if microscope else "collection": name})):
+            self.group = key
             self.reload()
 
     def apply(self):
@@ -518,7 +919,8 @@ class LibraryDialog(QDialog):
             return
         try:
             target = Path(path)
-            if target.parent.resolve().is_relative_to(self.window.image.info.path.parent):
+            image = self.window.image
+            if image and target.parent.resolve().is_relative_to(image.info.path.parent):
                 raise ValueError("Choose a location outside the source image folder.")
             raw = encode(self.window.settings.selection(records), portable=True)
             with target.open("xb") as stream:
@@ -538,9 +940,8 @@ class LibraryDialog(QDialog):
         except (OSError, ValueError) as error:
             QMessageBox.warning(self, "Library import failed", str(error))
             return
-        if self.window.save_settings(merged):
-            self.window.library_changed()
+        if self.store(merged):
             self.reload()
             profiles = len(merged.profiles) - len(current.profiles)
             presets = len(merged.presets) - len(current.presets)
-            self.search.setPlaceholderText(f"Imported {profiles} profiles and {presets} presets. Search…")
+            self.count.setText(f"Imported {profiles} profiles and {presets} presets")

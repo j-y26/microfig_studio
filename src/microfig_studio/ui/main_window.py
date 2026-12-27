@@ -94,6 +94,8 @@ class MainWindow(QMainWindow):
         top.addWidget(label("MicroFig Studio", "heading"))
         top.addSpacing(22)
         top.addWidget(self.make_view_menu())
+        top.addWidget(button("Profiles", "Manage microscope profiles and scale bar presets",
+                             lambda: LibraryDialog(self, True).exec()))
         top.addWidget(button("Open…", "Open TIFF (Ctrl+O)", self.choose))
         self.filename = label()
         self.filename.setAlignment(Qt.AlignCenter)
@@ -583,8 +585,7 @@ class MainWindow(QMainWindow):
         return True
 
     def find_matches(self):
-        saved = [p for p in self.settings.profiles if p.profile_id not in self.settings.archived]
-        self.matches = find(saved, self.image.info)
+        self.matches = find(self.settings.profiles, self.image.info)
         self.show_profile()
         self.update_annotation()
 
@@ -596,7 +597,7 @@ class MainWindow(QMainWindow):
             self.image.info, self.matches, panel.profile,
             self.settings.preset(panel.profile) if panel.profile else None,
             panel.pending or panel.candidate, pending=panel.pending is not None,
-            spacing=self.editor.spacing, saved=bool(self.settings.profiles))
+            spacing=self.editor.spacing)
 
     def choose_profile(self, profile):
         """Ask how the image relates to the setup only when the file cannot tell."""
@@ -618,6 +619,8 @@ class MainWindow(QMainWindow):
 
     def profile_saved(self, profile, new):
         """Use a new profile for the image it came from. Edits keep the look and measurement."""
+        if self.image is None:
+            return
         panel, info = self.calibration, self.image.info
         applied = panel.profile and panel.profile.profile_id == profile.profile_id
         if self.editor.spacing == profile.spacing and (applied or new) \
@@ -633,8 +636,9 @@ class MainWindow(QMainWindow):
 
     def library_changed(self):
         """Let every open image use the current profiles."""
-        self.workspace.match_open()
-        self.find_matches()
+        if self.image is not None:
+            self.workspace.match_open()
+            self.find_matches()
 
     def fit_intensity(self):
         self.display(*intensity_limits(self.image))

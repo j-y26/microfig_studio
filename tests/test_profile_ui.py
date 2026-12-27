@@ -199,8 +199,8 @@ def test_browser_lists_fits_first_and_flags_mismatch(window, paths):
     window.settings = Settings().put(low).put(high).put(twin)
     assert window.open_path(paths[0])
     browser = LibraryDialog(window, True)
-    top = browser.tree.topLevelItem(0)
-    assert top.text(0) == "Fits this image" and top.childCount() == 2
+    assert browser.group == ("fits",) and [p.name for p in browser.items] == ["High", "Twin"]
+    assert browser.item is None
     browser.select(low)
     assert not browser.warning.isHidden() and "sampling" in browser.warning.text()
     assert browser.title.text() == "Low" and browser.values["Pixel size"].text() == "0.5 µm/px"

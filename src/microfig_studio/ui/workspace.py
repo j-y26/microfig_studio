@@ -181,7 +181,7 @@ class Workspace(QWidget):
 
     def matches(self, entry):
         settings = self.owner.settings
-        return find([p for p in settings.profiles if p.profile_id not in settings.archived], entry.info)
+        return find(settings.profiles, entry.info)
 
     def evaluate(self, entry, edits=None):
         panel, bar = self.panel, self.bar

@@ -87,7 +87,7 @@ class ProfileCard(QFrame):
         layout.addWidget(self.options)
         row = QHBoxLayout()
         self.browse = QPushButton("Browse…", objectName="action")
-        self.browse.setToolTip("Search and manage saved profiles")
+        self.browse.setToolTip("Search, manage and import profiles")
         self.save = QPushButton("Save as profile…", objectName="action")
         self.save.setToolTip("Recognise this setup the next time you open an image from it")
         row.addWidget(self.browse)
@@ -139,7 +139,7 @@ class ProfileCard(QFrame):
         self.shorten_buttons()
         self.options.setVisible(bool(profiles))
 
-    def refresh(self, info, matches, profile, preset, candidate, *, pending, spacing, saved):
+    def refresh(self, info, matches, profile, preset, candidate, *, pending, spacing):
         """Describe the state of the open image without changing it."""
         color = ""
         offered = ()
@@ -178,6 +178,5 @@ class ProfileCard(QFrame):
         self.preset.show_text(preset_text(preset) if profile else "")
         self.offer(offered)
         self.browse.setText("Change…" if profile else "Browse…")
-        self.browse.setVisible(saved)
         self.save.setText("Save as new…" if profile else "Save as profile…")
         self.save.setEnabled(spacing is not None)
