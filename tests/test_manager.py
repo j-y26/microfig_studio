@@ -98,6 +98,7 @@ def test_microscope_column_fits_its_names(window, qt):
     scope = "Nikon A1R Confocal w/FCS + FLIM"
     window.settings = Settings().put(record("", instrument=scope, short_name="A1R")).put(record("Mid"))
     browser = LibraryDialog(window, True)
+    browser.setAttribute(module.Qt.WA_DontShowOnScreen)  # A small screen would limit the width
     browser.resize(1280, 680)
     browser.show()
     qt.processEvents()

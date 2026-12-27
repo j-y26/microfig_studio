@@ -186,7 +186,7 @@ def test_margin_follows_the_label_until_changed(window, tmp_path):
     margin, below = editor.sizes["margin_y"], lambda on: editor.side.setCurrentIndex(int(on))
     below(True)
     assert margin.value() == 1 and editor.sizes["gap"].value() == 1
-    assert ink(editor.annotation)[1] + editor.annotation.y == 1024 - 10
+    assert editor.annotation.region[0].stop == 1024 - 10
     editor.corner.group.button(CORNERS.index("top-right")).click()
     assert margin.value() == 2
     editor.corner.group.button(CORNERS.index("bottom-right")).click()

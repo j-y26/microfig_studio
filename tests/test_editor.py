@@ -148,12 +148,13 @@ def test_export_matches_preview(window, editor, paths, qt):
         editor.sizes[key].setValue(value)
     patch = editor.annotation
     window.viewer.native()
-    window.viewer.origin = QPointF(10, 10)
+    # Bring the bar to the upper left, so it is in view on a small screen too.
+    ratio = window.viewer.devicePixelRatioF()
+    window.viewer.origin = QPointF(10 - patch.x, 10 - patch.y) / ratio
     qt.processEvents()
     screen = window.viewer.grab().toImage()
-    origin = round(10 * screen.devicePixelRatio())
-    assert screen.pixelColor(origin + patch.x, origin + patch.y).red() == 255
-    assert screen.pixelColor(origin + patch.x - 1, origin + patch.y).red() != 255
+    assert screen.pixelColor(10, 10).red() == 255
+    assert screen.pixelColor(9, 10).red() != 255
     assert window.viewer.annotation is patch
     dialog = ExportDialog(window.workspace)
     dialog.overlay.setChecked(True)

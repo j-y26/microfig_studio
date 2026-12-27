@@ -505,6 +505,7 @@ class ScaleBarEditor(QWidget):
 
         self.main = QFormLayout()
         self.main.setVerticalSpacing(12)
+        self.main.setHorizontalSpacing(8)
         self.color = Swatches([("White", WHITE), ("Black", BLACK)], "Scale bar color")
         self.corner = CornerPicker()
         self.corner.set_index(CORNERS.index(Style().corner))
@@ -518,6 +519,8 @@ class ScaleBarEditor(QWidget):
         self.main.addRow(self.label)
         self.main.addRow("Text size", self.sizes["font_size"])
         self.family = choices([name for i, name in enumerate(FONTS) if not i or font_key(name) in installed_fonts()])
+        # Installed names differ between systems and must not widen the panel.
+        self.family.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.main.addRow("Typeface", self.family)
         self.font_note = QLabel(objectName="warning")
         self.font_note.setTextFormat(Qt.PlainText)
