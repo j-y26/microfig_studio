@@ -12,7 +12,7 @@ from PySide6.QtWidgets import QFileDialog, QMessageBox
 from microfig_studio.calibration import CalibrationProfile, Spacing
 from microfig_studio.profiles import Preset, Settings, decode, encode, library_path, load, save
 from microfig_studio.rendering import Style
-from microfig_studio.ui.library import LibraryDialog, RecordDialog
+from microfig_studio.ui.library import ImportDialog, LibraryDialog, RecordDialog
 from microfig_studio.ui.main_window import MainWindow
 
 
@@ -239,6 +239,7 @@ def test_share_a_profile_with_its_preset(image_window, paths, profile, monkeypat
     dlg.export_one.trigger()
     assert "exists" in warnings.pop()
     w.settings = Settings()
+    monkeypatch.setattr(ImportDialog, "exec", lambda self: self.go.isEnabled())
     dlg.import_file()
     dlg.import_file()  # Repeating an import adds nothing
     assert w.settings.profiles == (profile,) and w.settings.presets == (look,)

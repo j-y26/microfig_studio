@@ -13,7 +13,7 @@ from microfig_studio.image_io import inspect_image
 from microfig_studio.profiles import Preset, Settings, decode, encode, load
 from microfig_studio.rendering import Style
 from microfig_studio.ui import library as module
-from microfig_studio.ui.library import LibraryDialog, MoveDialog, RecordDialog
+from microfig_studio.ui.library import ImportDialog, LibraryDialog, MoveDialog, RecordDialog
 
 
 def record(name, collection="North", instrument="Alpha", objective="10x", um=0.5, **more):
@@ -44,6 +44,7 @@ def test_import_into_an_empty_library_without_an_image(window, tmp_path, monkeyp
     file = tmp_path / "shared.json"
     file.write_bytes(encode(Settings().put(record("Mid")), portable=True))
     monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_: (str(file), ""))
+    monkeypatch.setattr(ImportDialog, "exec", lambda self: True)
     browser = LibraryDialog(window, True)
     assert not browser.empty.isHidden() and not browser.empty_import.isHidden()
     browser.empty_import.click()

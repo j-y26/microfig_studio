@@ -5,6 +5,7 @@ from datetime import date
 import json
 from math import isfinite
 from pathlib import Path
+import re
 from uuid import uuid4
 
 from PySide6.QtCore import QIODevice, QSaveFile
@@ -96,24 +97,83 @@ class Settings:
             result = result.put(result.unique(replace(item, **place)))
         return result
 
-    def merge(self, other):
-        """Skip identical records. Keep local edits and import conflicts as copies."""
-        result, moved = self, {}
-        # Presets first, so imported profiles can follow presets that need a new ID.
+    def _look(self, profile):
+        preset = self.preset(profile)
+        return preset and (preset.style, preset.length, preset.unit)
+
+    def _equal(self, mine, other, item):
+        """Equal content under any ID. A copy may carry a number after its name."""
+        if not re.fullmatch(re.escape(item.name) + r"( \(\d+\))?", mine.name):
+            return False
+        if isinstance(item, CalibrationProfile):
+            if mine.preset_id != item.preset_id and self._look(mine) != other._look(item):
+                return False
+            mine = replace(mine, preset_id=item.preset_id)
+        return replace(mine, name=item.name, profile_id=item.profile_id) == item
+
+    def compare(self, other):
+        """Say for every record of another library whether it is new, different or already here."""
+        changes = []
         for kind in ("presets", "profiles"):
+            records = getattr(self, kind)
             for item in getattr(other, kind):
-                if kind == "profiles":
-                    item = replace(item, preset_id=moved.get(item.preset_id, item.preset_id))
-                existing = getattr(result, kind)
-                if item in existing:
-                    continue
+                mine = next((r for r in records if r.profile_id == item.profile_id), None)
+                equal = mine if mine and mine.name == item.name and self._equal(mine, other, item) else \
+                    next((r for r in records if self._equal(r, other, item)), None)
+                changes.append(Change(item, equal, "same") if equal else
+                               Change(item, mine, "different" if mine else "new"))
+        return changes
+
+    def merge(self, other, choices=None):
+        """Add the records of another library.
+
+        Choices map IDs to "skip", "mine", "theirs" or "both". Without them nothing local is
+        replaced: new records are added and different ones arrive as numbered copies.
+        """
+        default = {"new": "add", "different": "both", "same": "skip"}
+        changes = [(c, (choices or {}).get(c.item.profile_id, default[c.status]) if c.status != "same" else "skip")
+                   for c in self.compare(other)]
+        wanted = {c.item.preset_id for c, act in changes
+                  if isinstance(c.item, CalibrationProfile) and act in ("add", "theirs", "both")}
+        linked = {p.preset_id for p in other.profiles}
+        result, moved = self, {}
+        # Presets come first, so imported profiles can follow presets that need a new ID.
+        for change, act in changes:
+            item, kind = change.item, "profiles"
+            if isinstance(item, CalibrationProfile):
+                item = replace(item, preset_id=moved.get(item.preset_id, item.preset_id))
+            else:
+                kind = "presets"
+                if change.status == "same":
+                    moved[item.profile_id] = change.mine.profile_id
+                elif change.status == "new" and choices is not None and item.profile_id in linked:
+                    act = "add" if item.profile_id in wanted else "skip"  # Travels with its profiles
+            if act in ("skip", "mine"):
+                continue
+            if act == "theirs":
+                rest = tuple(r for r in getattr(result, kind) if r.profile_id != item.profile_id)
+                item = replace(result, **{kind: rest}).unique(item)
+            else:
                 if any(r.profile_id == item.profile_id for r in result.profiles + result.presets):
                     new = str(uuid4())
                     moved[item.profile_id] = new
                     item = replace(item, profile_id=new)
                 item = result.unique(item)
-                result = result.put(item)
-        return result
+            result = result.put(item)
+        # A profile whose preset was left out must not point at nothing.
+        known = {p.profile_id for p in result.presets}
+        return replace(result, profiles=tuple(
+            replace(p, preset_id="") if p.preset_id not in known and p not in self.profiles else p
+            for p in result.profiles))
+
+
+@dataclass(frozen=True)
+class Change:
+    """One record of an import beside the local record with the same ID or content."""
+
+    item: CalibrationProfile | Preset
+    mine: CalibrationProfile | Preset | None
+    status: str
 
 
 def _convert_points(data, *, session):

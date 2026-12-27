@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 from uuid import uuid4
 
-from PySide6.QtCore import Qt, QSignalBlocker, QUrl
+from PySide6.QtCore import Qt, QSignalBlocker, QSize, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QCompleter, QDialog, QDialogButtonBox, QFileDialog,
@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 
 from ..calibration import CalibrationProfile, Spacing, convert_length
 from ..image_io import inspect_image
+from ..naming import clean
 from ..matching import close, contradictions, fingerprint, lens, rescanned
 from ..profiles import Preset, decode, encode, library_path
 from ..rendering import format_length
@@ -339,6 +340,177 @@ class MoveDialog(QDialog):
         return result
 
 
+def size_change(old, new):
+    first, second = (f"{s.x:.6g}" + (f" × {s.y:.6g}" if s.anisotropic else "") for s in (old, new))
+    return f"{first} → {second} µm/px" if first != second else "pixel size"
+
+
+def describe_change(settings, other, change):
+    """Name what differs between a local record and its imported version, the pixel size first."""
+    mine, item = change.mine, change.item
+    if isinstance(item, Preset):
+        parts = [f"length {mine.length or 'auto'} → {item.length or 'auto'}"] \
+            if (mine.length, mine.unit) != (item.length, item.unit) else []
+        parts += [f"{key.replace('_', ' ')} {getattr(mine.style, key)} → {getattr(item.style, key)}"
+                  for key in vars(item.style) if getattr(mine.style, key) != getattr(item.style, key)]
+    else:
+        parts = [size_change(mine.spacing, item.spacing)] if mine.spacing != item.spacing else []
+        for key, title in (("collection", "collection"), ("instrument", "microscope"), ("objective", "objective"),
+                           ("zoom", "zoom")):
+            if getattr(mine, key) != getattr(item, key):
+                parts.append(f"{title} {getattr(mine, key) or 'none'} → {getattr(item, key) or 'none'}")
+        if mine.reference_size != item.reference_size:
+            parts.append(f"image size {pixels(mine.reference_size) or 'any'} → {pixels(item.reference_size) or 'any'}")
+        parts += [title for key, title in (("source", "source"), ("configuration", "setup"), ("notes", "notes"),
+                                           ("verified_on", "verified date"), ("fingerprint", "recognition"))
+                  if getattr(mine, key) != getattr(item, key)]
+        ours, theirs = settings.preset(mine), other.preset(item)
+        if mine.preset_id != item.preset_id:
+            parts.append(f"preset {ours.name if ours else 'none'} → {theirs.name if theirs else 'none'}")
+    if mine.name != item.name:
+        parts.append(f"name {mine.name} → {item.name}")
+    return ", ".join(parts)
+
+
+class ImportDialog(QDialog):
+    """Show what a library file would change. Nothing is saved before Import."""
+
+    CHOICES = ("Keep mine", "mine"), ("Use imported", "theirs"), ("Keep both", "both")
+
+    def __init__(self, parent, settings, other, title):
+        super().__init__(parent)
+        self.settings, self.other = settings, other
+        self.setWindowTitle(f"Import “{title}”")
+        room = self.screen().availableSize()
+        self.resize(min(px(940), room.width()), min(px(580), room.height()))
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 18, 20, 16)
+        layout.setSpacing(12)
+        self.tree = QTreeWidget()
+        self.tree.setColumnCount(4)
+        self.tree.setHeaderLabels(["Name", "Belongs to", "Details", ""])
+        self.tree.setSelectionMode(QAbstractItemView.NoSelection)
+        self.tree.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.tree.setIndentation(px(18))
+        header = self.tree.header()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(QHeaderView.Interactive)
+        header.setSectionResizeMode(2, QHeaderView.Stretch)
+        for column, width in ((0, 290), (1, 180), (3, 150)):
+            header.resizeSection(column, px(width))
+        layout.addWidget(self.tree, 1)
+        self.note = QLabel(objectName="muted")
+        self.note.setWordWrap(True)
+        layout.addWidget(self.note)
+        buttons = QDialogButtonBox(QDialogButtonBox.Cancel)
+        self.go = buttons.addButton("Import", QDialogButtonBox.AcceptRole)
+        self.go.setObjectName("action")
+        self.go.setDefault(True)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+        self.new, self.different = [], []
+        linked = {p.preset_id for p in other.profiles}
+        self.changes = settings.compare(other)
+        # Profiles first. A new preset that belongs to a profile simply travels with it.
+        order = sorted(self.changes, key=lambda c: isinstance(c.item, Preset))
+        fresh = [c for c in order if c.status == "new" and c.item.profile_id not in linked]
+        differs, same = ([c for c in order if c.status == s] for s in ("different", "same"))
+        if fresh:
+            top = self.section(f"New ({len(fresh)})")
+            top.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable | Qt.ItemIsAutoTristate)
+            for change in fresh:
+                name = settings.unique(change.item).name
+                extra = f"name in use, saved as {name}" if name != change.item.name else ""
+                row = self.add(top, change, extra)
+                row.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
+                row.setCheckState(0, Qt.Checked)
+                self.new.append((change, row))
+        if differs:
+            top = self.section(f"Different from yours ({len(differs)})")
+            for change in differs:
+                row = self.add(top, change, describe_change(settings, other, change))
+                choice = QComboBox()
+                for text, value in self.CHOICES:
+                    choice.addItem(text, value)
+                choice.currentIndexChanged.connect(self.count)
+                self.place(row, choice)
+                self.different.append((change, choice))
+            if len(differs) > 1:
+                self.all = QComboBox()
+                self.all.addItem("Set all…", "")
+                for text, value in self.CHOICES:
+                    self.all.addItem(text, value)
+                self.all.activated.connect(self.set_all)
+                self.place(top, self.all)
+        if same:
+            top = self.section(f"Already in your library ({len(same)})")
+            for change in same:
+                self.add(top, change)
+            top.setExpanded(not (fresh or differs))
+        self.tree.itemChanged.connect(self.count)
+        self.count()
+
+    def section(self, title):
+        row = QTreeWidgetItem(self.tree, [title])
+        row.setFlags(Qt.ItemIsEnabled)
+        font = row.font(0)
+        font.setBold(True)
+        row.setFont(0, font)
+        row.setExpanded(True)
+        return row
+
+    def place(self, row, choice):
+        """Give a menu inside the list the height it needs."""
+        choice.setParent(self.tree)  # The style, and so the height, comes from the parent
+        choice.ensurePolished()
+        row.setSizeHint(3, QSize(0, choice.sizeHint().height() + px(12)))
+        self.tree.setItemWidget(row, 3, choice)
+
+    def add(self, parent, change, details=""):
+        item = change.item
+        if isinstance(item, Preset):
+            place = "Scale bar preset"
+        else:
+            place = " › ".join(filter(None, (item.collection, item.instrument))) or "No collection"
+            details = details or f"{item.spacing.x:.4g} µm/px"
+        row = QTreeWidgetItem(parent, [item.name, place, details])
+        row.setFlags(Qt.ItemIsEnabled)
+        for column in range(3):
+            row.setToolTip(column, row.text(column))
+        row.setForeground(1, QColor("#a2aebb"))
+        return row
+
+    def set_all(self, *_):
+        value = self.all.currentData()
+        if value:
+            for _, choice in self.different:
+                choice.setCurrentIndex(choice.findData(value))
+
+    def choices(self):
+        chosen = {c.item.profile_id: "add" if row.checkState(0) == Qt.Checked else "skip" for c, row in self.new}
+        chosen.update({c.item.profile_id: choice.currentData() for c, choice in self.different})
+        return chosen
+
+    def count(self, *_):
+        choices = self.choices()
+        number = sum(act not in ("skip", "mine") for act in choices.values())
+        self.go.setText(f"Import {number}" if number else "Import")
+        self.go.setEnabled(bool(number))
+        # Presets that are not listed because they arrive with their profiles.
+        wanted = {p.preset_id for p in self.other.profiles if choices.get(p.profile_id, "skip") not in ("skip", "mine")}
+        presets = sum(c.status == "new" and c.item.profile_id in wanted for c in self.changes)
+        self.note.setText(
+            "Everything in this file is already in your library." if not choices and self.changes else
+            "This file holds no profiles or presets." if not choices else
+            f"Includes {presets} linked scale bar preset{'s' * (presets != 1)}." if presets else "")
+        self.note.setVisible(bool(self.note.text()))
+
+    def merged(self):
+        return self.settings.merge(self.other, self.choices())
+
+
 class Row(QTreeWidgetItem):
     """Sort by value, so 4x comes before 10x and 0.2 before 1.1."""
 
@@ -495,6 +667,8 @@ class LibraryDialog(QDialog):
         menu.addAction("Import…").triggered.connect(self.import_file)
         self.export_one = menu.addAction("Export selected…")
         self.export_one.triggered.connect(lambda: self.export_file(self.selected()))
+        self.export_group = menu.addAction("Export this collection…")
+        self.export_group.triggered.connect(self.export_open_group)
         self.export_all = menu.addAction("Export all…")
         self.export_all.triggered.connect(lambda: self.export_file(getattr(self.window.settings, self.kind)))
         menu.addSeparator()
@@ -515,6 +689,7 @@ class LibraryDialog(QDialog):
         else:
             self.new_menu.addAction("From the current scale bar…", lambda: self.create())
         self.side.setVisible(microscope)
+        self.export_group.setVisible(microscope)
         self.move_button.setVisible(microscope)
         columns = self.COLUMNS[self.kind]
         self.table.setSortingEnabled(False)
@@ -641,7 +816,10 @@ class LibraryDialog(QDialog):
                 self.group = ALL
             self.groups.setCurrentItem(rows[self.group])
         self.group_rows = rows
-        self.rename_button.setEnabled(self.group[0] == "place")
+        place = self.group[0] == "place"
+        self.rename_button.setEnabled(place)
+        self.export_group.setEnabled(place)
+        self.export_group.setText(f"Export this {'microscope' if len(self.group) == 3 else 'collection'}…")
 
     @staticmethod
     def group_of(row):
@@ -913,8 +1091,14 @@ class LibraryDialog(QDialog):
         if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))):
             QMessageBox.information(self, "Library folder", str(folder))
 
-    def export_file(self, records):
-        path, _ = QFileDialog.getSaveFileName(self, "Export library", self.kind + ".json", "JSON (*.json)")
+    def export_open_group(self):
+        """Export everything in the open collection or microscope, whatever the search shows."""
+        records = [p for p in self.window.settings.profiles if self.in_group(p)]
+        names = [self.group_names[self.group[:n]] for n in range(2, len(self.group) + 1)]
+        self.export_file(records, clean(" - ".join(names)))
+
+    def export_file(self, records, name=""):
+        path, _ = QFileDialog.getSaveFileName(self, "Export library", (name or self.kind) + ".json", "JSON (*.json)")
         if not path:
             return
         try:
@@ -934,14 +1118,27 @@ class LibraryDialog(QDialog):
         path, _ = QFileDialog.getOpenFileName(self, "Import library", "", "JSON (*.json)")
         if not path:
             return
-        current = self.window.settings
         try:
-            merged = current.merge(decode(Path(path).read_bytes()))
+            other = decode(Path(path).read_bytes())
         except (OSError, ValueError) as error:
             QMessageBox.warning(self, "Library import failed", str(error))
             return
+        self.import_library(other, Path(path).name)
+
+    def import_library(self, other, title):
+        """Preview another library and save what the user accepts."""
+        before = self.window.settings
+        dialog = ImportDialog(self, before, other, title)
+        if not dialog.exec():
+            return
+        merged = dialog.merged()
         if self.store(merged):
             self.reload()
-            profiles = len(merged.profiles) - len(current.profiles)
-            presets = len(merged.presets) - len(current.presets)
-            self.count.setText(f"Imported {profiles} profiles and {presets} presets")
+            parts = []
+            for kind in ("profiles", "presets"):
+                old, new = ({r.profile_id: r for r in getattr(s, kind)} for s in (before, merged))
+                added = len(new.keys() - old.keys())
+                updated = sum(new[key] != old[key] for key in new.keys() & old.keys())
+                parts += [f"{n} {kind if n != 1 else kind[:-1]} {verb}"
+                          for n, verb in ((added, "added"), (updated, "updated")) if n]
+            self.count.setText(", ".join(parts))
