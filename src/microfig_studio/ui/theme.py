@@ -3,7 +3,7 @@
 from pathlib import Path
 import re
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QPoint, QSize, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QToolButton, QWidget
@@ -24,7 +24,6 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
 QLabel#heading { font-size: 18px; font-weight: bold; }
 QLabel#muted { color: #a2aebb; }
 #footer QLabel, #footer QPushButton { font-size: 15px; }
-QPushButton#menu::menu-indicator { image: none; width: 0; }
 QLabel#warning { color: #f1be75; }
 #rail { background: #14171c; border-left: 1px solid #30363e; }
 QToolButton { color: #a2aebb; font-size: 14px; border: none; border-left: 3px solid transparent; border-radius: 4px; padding: 4px 0; }
@@ -106,6 +105,16 @@ def _fit(widget):
         widget.setFixedHeight(px(height))
     if glyph:
         widget.setIconSize(QSize(px(glyph), px(glyph)))
+
+
+def drop_down(button, menu):
+    """Open a menu below a button.
+
+    QPushButton.setMenu would draw its own arrow. On Windows 11 Qt does that with a point
+    size, which text sized in pixels does not have, and prints a warning.
+    """
+    button.menu_below = menu
+    button.clicked.connect(lambda: menu.popup(button.mapToGlobal(QPoint(0, button.height()))))
 
 
 def set_text_size(percent: int, window=None):

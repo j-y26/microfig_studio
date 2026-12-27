@@ -5,10 +5,12 @@ import json
 import numpy as np
 import pytest
 import tifffile as tif
+from PySide6.QtWidgets import QPushButton
 
 from microfig_studio.profiles import TEXT_SIZES, Settings, decode, encode, load
 from microfig_studio.ui import theme
 from microfig_studio.ui.export import ExportDialog
+from microfig_studio.ui.library import LibraryDialog
 from microfig_studio.ui.main_window import MainWindow
 
 
@@ -85,6 +87,17 @@ def test_view_menu_follows_the_panels(window):
     assert not window.view_list.isChecked() and not window.view_panel.isChecked()
     window.view_focus.trigger()
     assert window.focus_mode and window.header.isHidden()
+
+
+def test_menus_open_below_their_buttons(window, qt):
+    """An attached menu makes Qt print a font warning on every start under Windows 11."""
+    dialog = LibraryDialog(window, True)
+    dialog.show()
+    view = next(b for b in window.findChildren(QPushButton) if b.text().startswith("View"))
+    for button in (view, dialog.new, dialog.library):
+        button.click()
+        assert button.menu_below.isVisible() and button.menu() is None
+        button.menu_below.close()
 
 
 def test_setting_is_private_and_checked():

@@ -1,6 +1,7 @@
 # MicroFig Studio
 
-An offline desktop viewer for microscopy TIFFs. Open any number of images, enter
+A desktop viewer for microscopy TIFFs. It works offline and connects to the internet only when
+you choose **Get profiles online…**. Open any number of images, enter
 verified spatial calibration, preview a horizontal scale bar and export
 native-depth TIFFs, with the bar alone as a transparent PNG if you want it.
 
@@ -271,6 +272,25 @@ and **Presets…** open the same window.
 
 Files from earlier versions still open. Their facilities become collections, and archived records
 return to the list. Earlier versions cannot read a library saved by this one.
+
+### Get profiles online
+
+**Library → Get profiles online…** lists the collections published in this repository's
+[profiles](profiles) folder. Tick the ones you need and review them in the import preview. Open it
+again later to see updates, which appear as different from yours and never replace anything
+without your choice.
+
+The app connects only when you choose this, only to GitHub, and sends no information about you,
+your images or your library. As with any download, GitHub sees the computer's internet address.
+Check a published pixel size against your own microscope before relying on it.
+
+To publish a collection:
+
+1. In the manager, open the collection and choose **Library → Export this collection…**. Save it in
+   `profiles/`. Names, sources and notes become public.
+2. Run `python examples/build_profile_index.py`. It checks every file, refuses placeholders,
+   warns about profiles without a verification date and updates `profiles/index.json`.
+3. Commit and push both files to `master`. GitHub can take a few minutes to serve them.
 
 ### Where it is stored
 

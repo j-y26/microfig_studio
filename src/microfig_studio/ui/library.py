@@ -19,11 +19,12 @@ from ..calibration import CalibrationProfile, Spacing, convert_length
 from ..image_io import inspect_image
 from ..naming import clean
 from ..matching import close, contradictions, fingerprint, lens, rescanned
-from ..profiles import Preset, decode, encode, library_path
+from ..online import INDEX, Source, parse_index
+from ..profiles import Preset, Settings, decode, encode, library_path
 from ..rendering import format_length
 from .editor import field, number
 from .profile_card import preset_text
-from .theme import fix, px
+from .theme import drop_down, fix, px
 
 NEW = "new"  # Preset choice that saves the current look together with the profile
 ALL, FITS = ("all",), ("fits",)  # Groups besides ("place", collection) and ("place", collection, microscope)
@@ -511,6 +512,122 @@ class ImportDialog(QDialog):
         return self.settings.merge(self.other, self.choices())
 
 
+class OnlineDialog(QDialog):
+    """List the published collections and download the chosen ones for the import preview."""
+
+    def __init__(self, parent, settings, source=None):
+        super().__init__(parent)
+        self.known = {p.collection.casefold() for p in settings.profiles}
+        self.library = None  # Downloaded records, once complete
+        self.collections, self.waiting = {}, set()
+        self.setWindowTitle("Profiles from MicroFig online")
+        room = self.screen().availableSize()
+        self.resize(min(px(720), room.width()), min(px(440), room.height()))
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 18, 20, 16)
+        layout.setSpacing(12)
+        self.tree = QTreeWidget()
+        self.tree.setHeaderLabels(["Collection", "Microscopes", "Profiles", ""])
+        self.tree.setRootIsDecorated(False)
+        self.tree.setSelectionMode(QAbstractItemView.NoSelection)
+        self.tree.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        header = self.tree.header()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(1, QHeaderView.Stretch)
+        for column, width in ((0, 210), (2, 80), (3, 130)):
+            header.resizeSection(column, px(width))
+        self.tree.itemChanged.connect(self.count)
+        layout.addWidget(self.tree, 1)
+        self.note = QLabel(objectName="muted")
+        self.note.setTextFormat(Qt.PlainText)
+        self.note.setWordWrap(True)
+        layout.addWidget(self.note)
+        buttons = QDialogButtonBox(QDialogButtonBox.Cancel)
+        self.retry = buttons.addButton("Try again", QDialogButtonBox.ActionRole)
+        self.retry.clicked.connect(self.load)
+        self.go = buttons.addButton("Continue", QDialogButtonBox.AcceptRole)
+        self.go.setObjectName("action")
+        self.go.setDefault(True)
+        buttons.accepted.connect(self.download)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self.source = source or Source(parent=self)
+        self.source.received.connect(self.receive)
+        self.source.failed.connect(self.fail)
+        self.finished.connect(lambda _: self.source.stop())
+        self.load()
+
+    def busy(self, text):
+        self.note.setText(text)
+        self.retry.hide()
+        self.go.setEnabled(False)
+        self.tree.setEnabled(False)
+
+    def load(self):
+        self.tree.clear()
+        self.collections = {}
+        self.busy("Looking for published collections…")
+        self.source.get(INDEX)
+
+    def receive(self, name, raw):
+        try:
+            if name == INDEX:
+                self.show_list(parse_index(raw))
+            elif name in self.waiting:
+                self.parts[name] = decode(raw)
+                self.waiting.discard(name)
+                if not self.waiting:
+                    self.finish_download()
+        except ValueError as error:
+            self.source.stop()
+            self.fail(str(error) if name == INDEX else f"{name} is damaged, so nothing was imported.")
+
+    def fail(self, text):
+        self.waiting = set()
+        self.note.setText(text)
+        self.retry.show()
+        self.go.setEnabled(False)
+
+    def show_list(self, collections):
+        self.tree.setEnabled(True)
+        with QSignalBlocker(self.tree):
+            for item in collections:
+                known = item.name.casefold() in self.known
+                row = QTreeWidgetItem(self.tree, [item.name, ", ".join(item.microscopes) or "—", str(item.profiles),
+                                                  "In your library" if known else "New"])
+                row.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
+                row.setCheckState(0, Qt.Unchecked)
+                for column in (0, 1):
+                    row.setToolTip(column, row.text(column))
+                row.setForeground(3, QColor("#a2aebb" if known else "#73e3cc"))
+                self.collections[item.file] = row
+        self.note.setText("Choose collections. The next window shows every change before anything is saved."
+                          if collections else "No collections have been published yet.")
+        self.count()
+
+    def chosen(self):
+        return [file for file, row in self.collections.items() if row.checkState(0) == Qt.Checked]
+
+    def count(self, *_):
+        self.go.setEnabled(bool(self.chosen()))
+
+    def download(self):
+        files = self.chosen()
+        if not files or self.waiting:
+            return
+        self.parts, self.waiting = {}, set(files)
+        self.busy("Downloading…")
+        for file in files:
+            self.source.get(file)
+
+    def finish_download(self):
+        library = Settings()
+        for file in sorted(self.parts):
+            library = library.merge(self.parts[file])
+        self.library = library
+        self.accept()
+
+
 class Row(QTreeWidgetItem):
     """Sort by value, so 4x comes before 10x and 0.2 before 1.1."""
 
@@ -554,13 +671,13 @@ class LibraryDialog(QDialog):
         self.search = field("Search")
         self.search.textChanged.connect(self.searched)
         top.addWidget(self.search, 1)
-        self.new = QPushButton("+ New", objectName="action")
+        self.new = QPushButton("+ New ▾", objectName="action")
         self.new_menu = QMenu(self.new)
-        self.new.setMenu(self.new_menu)
-        self.library = QPushButton("Library", objectName="action")
+        drop_down(self.new, self.new_menu)
+        self.library = QPushButton("Library ▾", objectName="action")
         menu = QMenu(self.library)
         self.fill_menu(menu)
-        self.library.setMenu(menu)
+        drop_down(self.library, menu)
         for button in (self.new, self.library):
             button.setAutoDefault(False)
             top.addWidget(button)
@@ -604,7 +721,9 @@ class LibraryDialog(QDialog):
         self.empty_text.setWordWrap(True)
         blank.addWidget(self.empty_text)
         self.empty_import = action("Import…", self.import_file)
-        blank.addWidget(self.empty_import, 0, Qt.AlignCenter)
+        self.empty_online = action("Get profiles online…", self.import_online)
+        for button in (self.empty_import, self.empty_online):
+            blank.addWidget(button, 0, Qt.AlignCenter)
         blank.addStretch()
         middle.addWidget(self.empty, 1)
         bulk = QHBoxLayout()
@@ -657,7 +776,7 @@ class LibraryDialog(QDialog):
         self.apply_button.clicked.connect(self.apply)
         inside.addWidget(self.apply_button)
         body.addWidget(self.panel)
-        for button in (self.rename_button, self.empty_import, self.move_button, self.export_button,
+        for button in (self.rename_button, self.empty_import, self.empty_online, self.move_button, self.export_button,
                        self.delete_button, self.edit_button, self.copy_button):
             button.setAutoDefault(False)
         QShortcut(QKeySequence.Delete, self.table, activated=self.delete, context=Qt.WidgetShortcut)
@@ -665,6 +784,8 @@ class LibraryDialog(QDialog):
 
     def fill_menu(self, menu):
         menu.addAction("Import…").triggered.connect(self.import_file)
+        menu.addAction("Get profiles online…").triggered.connect(self.import_online)
+        menu.addSeparator()
         self.export_one = menu.addAction("Export selected…")
         self.export_one.triggered.connect(lambda: self.export_file(self.selected()))
         self.export_group = menu.addAction("Export this collection…")
@@ -755,9 +876,10 @@ class LibraryDialog(QDialog):
         self.table.setVisible(bool(self.items))
         self.empty.setVisible(not self.items)
         self.empty_import.setVisible(not everything)
+        self.empty_online.setVisible(not everything and self.microscope)
         self.empty_text.setText(
             "Nothing matches this search." if everything else
-            "No profiles yet.\nImport a file, or save one from an image with + New." if self.microscope else
+            "No profiles yet.\nImport a file, or save one from an image with +\u00a0New." if self.microscope else
             "No presets yet.\nImport a file, or save the current scale bar with + New.")
         self.export_all.setEnabled(bool(everything))
         # Never preselect an unrelated profile. A search result or a fit is deliberate.
@@ -1124,6 +1246,12 @@ class LibraryDialog(QDialog):
             QMessageBox.warning(self, "Library import failed", str(error))
             return
         self.import_library(other, Path(path).name)
+
+    def import_online(self):
+        """Connect only now, and hand the download to the same preview as a file."""
+        dialog = OnlineDialog(self, self.window.settings)
+        if dialog.exec():
+            self.import_library(dialog.library, "MicroFig online")
 
     def import_library(self, other, title):
         """Preview another library and save what the user accepts."""

@@ -20,7 +20,7 @@ from .editor import CalibrationEditor, ScaleBarEditor
 from .export import ExportDialog
 from .library import LibraryDialog, RecordDialog
 from .profile_card import ProfileCard
-from .theme import RailButton, fix, icon, px, set_text_size, stylesheet
+from .theme import RailButton, drop_down, fix, icon, px, set_text_size, stylesheet
 from .viewer import DEPTHS, Viewer, data_depth, intensity_limits, preview
 from .workspace import Workspace
 
@@ -179,9 +179,9 @@ class MainWindow(QMainWindow):
 
     def make_view_menu(self):
         """Set-once and occasional choices, out of the way of daily work."""
-        view = button("View ▾", "Text size and panels", role="menu")
+        view = button("View ▾", "Text size and panels")
         menu = QMenu(view)
-        view.setMenu(menu)
+        drop_down(view, menu)
         sizes = menu.addMenu("Text size")
         group = QActionGroup(self)
         self.text_sizes = {}
