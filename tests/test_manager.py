@@ -1,9 +1,11 @@
 """The profile window: without an image, with many records, and with older files."""
 
 from dataclasses import replace
+from datetime import date
 import json
 
 import pytest
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QFileDialog, QInputDialog
 from test_matching import saved, write_tag
 from test_metadata import write_ome
@@ -48,7 +50,7 @@ def test_import_into_an_empty_library_without_an_image(window, tmp_path, monkeyp
     browser = LibraryDialog(window, True)
     assert not browser.empty.isHidden() and not browser.empty_import.isHidden()
     browser.empty_import.click()
-    assert names(browser) == ["Mid"] and browser.empty.isHidden() and not browser.table.isHidden()
+    assert names(browser) == ["10x · Mid"] and browser.empty.isHidden() and not browser.table.isHidden()
     browser.select(window.settings.profiles[0])
     # Nothing to apply it to yet, but everything else works.
     assert not browser.apply_button.isEnabled() and browser.edit_button.isEnabled()
@@ -59,17 +61,17 @@ def test_import_into_an_empty_library_without_an_image(window, tmp_path, monkeyp
 def test_groups_sorting_and_search(full):
     browser = LibraryDialog(full, True)
     browser.resize(1280, 680)
-    assert browser.table.isColumnHidden(3)  # No profile has a zoom
-    assert names(browser) == ["Loose", "Low", "Mid", "High", "Mid", "Mid"]
+    assert browser.table.isColumnHidden(2)  # No profile has a zoom
+    assert names(browser) == ["10x · Loose", "4x · Low", "10x · Mid", "40x · High", "10x · Mid", "10x · Mid"]
     group(browser, "place", "north", "alpha")
-    assert names(browser) == ["Low", "Mid", "High"] and browser.table.isColumnHidden(1)
+    assert names(browser) == ["4x · Low", "10x · Mid", "40x · High"] and browser.table.isColumnHidden(1)
     group(browser, "place", "north")
     assert len(names(browser)) == 4 and not browser.table.isColumnHidden(1)
     # Objectives sort by power, not by their first digit.
-    browser.table.sortByColumn(2, module.Qt.AscendingOrder)
-    assert [browser.table.topLevelItem(i).text(2) for i in range(4)] == ["4x", "10x", "10x", "40x"]
+    browser.table.sortByColumn(0, module.Qt.AscendingOrder)
+    assert names(browser) == ["4x · Low", "10x · Mid", "10x · Mid", "40x · High"]
     browser.search.setText("south")
-    assert browser.group == ("all",) and names(browser) == ["Mid"] and browser.item.collection == "South"
+    assert browser.group == ("all",) and names(browser) == ["10x · Mid"] and browser.item.collection == "South"
     browser.search.setText("nothing like this")
     assert not browser.empty.isHidden() and browser.empty_import.isHidden()
 
@@ -81,6 +83,8 @@ def test_names_stay_readable(full, qt):
         browser.resize(width, 640)
         qt.processEvents()
         assert browser.table.columnWidth(0) >= 140
+        # Two microscopes can both have a 10x, so the whole list names them at any width.
+        assert not browser.table.isColumnHidden(1)
 
 
 def test_move_several(full, monkeypatch):
@@ -111,7 +115,7 @@ def test_rename_and_merge(full, monkeypatch):
     group(browser, "place", "north", "alpha")
     answer.append("Gamma")
     browser.rename()
-    assert browser.group == ("place", "north", "gamma") and names(browser) == ["Low", "Mid", "High"]
+    assert browser.group == ("place", "north", "gamma") and names(browser) == ["4x · Low", "10x · Mid", "40x · High"]
     assert not asked
     group(browser, "place", "north")
     answer.append("south")
@@ -151,11 +155,12 @@ def test_typed_profile_is_never_automatic(window, paths):
         assert words in dialog.summary.text()
     dialog.size.setText("0.2 × 0.4")
     dialog.dimensions.setText("64 x 64")
-    assert dialog.name.text() == "Old scope · 20x · 64×64" and "by hand" in dialog.summary.text()
+    assert "by hand" in dialog.summary.text()
     dialog.store()
     item, = window.settings.profiles
     assert (item.spacing, item.reference_size, item.fingerprint) == (Spacing(0.2, 0.4), (64, 64), None)
-    assert item.source == "Calibrated manually"
+    assert item.source == "Calibrated manually" and item.name == ""
+    assert window.settings.title(item) == "20x"
     write_tag(paths[0], 0.2)
     assert window.open_path(paths[0]) and window.editor.spacing is None and window.matches == ((), ())
 
@@ -222,3 +227,82 @@ def test_older_files_open_and_archived_records_return():
     data["archived"] = ["unknown"]
     with pytest.raises(ValueError):
         decode(json.dumps(data).encode())
+
+
+def duplicate(window, monkeypatch, change):
+    """Press Duplicate on the only profile, and save after a change."""
+    class Record(RecordDialog):
+        def exec(self):
+            change(self)
+            self.store()
+            return self.result()
+
+    monkeypatch.setattr(module, "RecordDialog", Record)
+    browser = LibraryDialog(window, True)
+    browser.select(window.settings.profiles[0])
+    browser.duplicate()
+    return browser
+
+
+@pytest.fixture
+def scanned(window, tmp_path):
+    look = Preset("Look", Style())
+    info = write_tag(tmp_path / "a.tif", 0.5)
+    item = replace(saved(info, "", Spacing(0.5, 0.5)), instrument="Scanner", objective="40x Oil", preset_id=look.profile_id,
+                   verified_on=date(2026, 1, 1), source="Stage micrometer")
+    window.settings = Settings().put(look).put(item)
+    return window
+
+
+def test_duplicate_calculates(scanned, monkeypatch, tmp_path):
+    def change(dialog):
+        assert dialog.dimensions.text() == "64 × 64" and dialog.size.text() == "0.5"
+        assert "calculated" not in dialog.summary.text() and dialog.fields["source"].text() == "Stage micrometer"
+        dialog.dimensions.setText("128 × 128")
+        assert dialog.size.text() == "0.25" and "calculated, please check" in dialog.summary.text()
+        assert dialog.fields["source"].text() == "Calculated from 64 × 64" and not dialog.fields["verified_on"].text()
+
+    browser = duplicate(scanned, monkeypatch, change)
+    first, second = scanned.settings.profiles
+    assert (second.spacing, second.reference_size) == (Spacing(0.25, 0.25), (128, 128))
+    assert second.preset_id == first.preset_id and second.profile_id != first.profile_id
+    assert second.verified_on is None and first.verified_on == date(2026, 1, 1)
+    assert names(browser) == ["40x Oil · 64 × 64", "40x Oil · 128 × 128"] and browser.item == second
+    # The copy recognises a scan of the same field at the new size by itself.
+    write_tag(tmp_path / "b.tif", 0.25, 128)
+    assert scanned.open_path(tmp_path / "b.tif") and scanned.calibration.profile == second
+
+
+def test_duplicate_with_a_typed_size(scanned, monkeypatch):
+    def change(dialog):
+        dialog.dimensions.setText("128 × 128")
+        dialog.size.selectAll()
+        QTest.keyClicks(dialog.size, "0.3")
+        assert "calculated" not in dialog.summary.text() and dialog.fields["source"].text() == "Calibrated manually"
+        dialog.dimensions.setText("256 × 256")  # A typed size is never replaced
+        assert dialog.size.text() == "0.3"
+
+    duplicate(scanned, monkeypatch, change)
+    assert scanned.settings.profiles[1].spacing == Spacing(0.3, 0.3)
+
+
+def test_duplicate_to_another_shape_asks(scanned, monkeypatch):
+    def change(dialog):
+        dialog.dimensions.setText("64 × 32")
+        assert not dialog.size.text() and "Enter the verified" in dialog.summary.text()
+        dialog.dimensions.setText("64 × 64")
+        assert dialog.size.text() == "0.5" and dialog.fields["source"].text() == "Stage micrometer"
+        dialog.fields["zoom"].setText("abc")
+        assert "zoom" in dialog.summary.text()
+        dialog.fields["zoom"].setText("")
+        dialog.name.setText("FLIM")
+
+    duplicate(scanned, monkeypatch, change)
+    assert scanned.settings.title(scanned.settings.profiles[1]) == "40x Oil · FLIM"
+
+
+def test_editing_never_recalculates(scanned):
+    item = replace(scanned.settings.profiles[0], fingerprint=None)
+    dialog = RecordDialog(scanned, True, item)
+    dialog.dimensions.setText("128 × 128")
+    assert dialog.size.text() == "0.5" and "calculated" not in dialog.summary.text()

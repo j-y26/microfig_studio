@@ -121,7 +121,7 @@ class Fingerprint:
 class CalibrationProfile:
     """A fixed, independently verified acquisition setup. Zoom is descriptive."""
 
-    name: str
+    name: str  # Optional label, shown after what the other fields say
     configuration: str
     spacing: Spacing
     source: str
@@ -137,14 +137,26 @@ class CalibrationProfile:
     profile_id: str = field(default_factory=lambda: str(uuid4()))
 
     def __post_init__(self):
-        if not all(s.strip() for s in (self.name, self.source, self.profile_id)):
-            raise ValueError("Profile requires an ID, name and source.")
+        if not all(s.strip() for s in (self.source, self.profile_id)):
+            raise ValueError("Profile requires an ID and source.")
         if not isinstance(self.spacing, Spacing):
             raise ValueError("Profile requires verified spacing.")
         if self.reference_size is not None:
             _size(self.reference_size)
         if self.zoom is not None:
             _positive(self.zoom, "Zoom")
+
+    def at(self, size: Size | None, zoom: float | None) -> Spacing | None:
+        """Pixel size when the same field is scanned at another size or zoom, or None if that is unknown."""
+        if size == self.reference_size and zoom == self.zoom:
+            return self.spacing
+        new, old = size or (1, 1), self.reference_size or (1, 1)
+        if (size is None) != (self.reference_size is None) or (zoom is None) != (self.zoom is None):
+            return None
+        if old[0] * new[1] != old[1] * new[0]:
+            return None  # Another shape may be a smaller region instead
+        above, below = old[0] * (self.zoom or 1), new[0] * (zoom or 1)
+        return Spacing(_scaled(self.spacing.x, above, below), self.spacing.y and _scaled(self.spacing.y, above, below))
 
     def for_image(self, image: ImageInfo, *, history: History,
                   crop_size: Size | None = None) -> Candidate:

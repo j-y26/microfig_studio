@@ -1,5 +1,6 @@
 """Recognise a saved microscope profile from what the open file says about itself."""
 
+from dataclasses import replace
 import re
 from typing import NamedTuple
 
@@ -9,6 +10,7 @@ from .models import ImageInfo
 # Coarser resolution tags are print settings such as 300 dpi (85 µm/px).
 PRINT_LIMIT = 10
 TOLERANCE = 0.01
+CALCULATED = "Calculated from"  # Start of the source of a pixel size nobody measured
 _NAMES = {"instrument": "microscope", "device": "camera", "objective": "objective",
           "binning": "binning", "zoom": "zoom"}
 IMMERSIONS = "Air", "Water", "Oil", "Silicone", "Glycerol"
@@ -113,6 +115,15 @@ def _scaled(sampling: Spacing, fx: float, fy: float) -> Spacing:
     return Spacing(sampling.x * fx, sampling.y and sampling.y * fy)
 
 
+def evidence_for(profile: CalibrationProfile, size, zoom: float | None, spacing: Spacing) -> Fingerprint | None:
+    """What files of the same setup would record at another image size or zoom."""
+    old = profile.fingerprint
+    if old is None or size is None or (old.zoom and zoom != profile.zoom):
+        return None
+    factor = spacing.x / profile.spacing.x
+    return replace(old, size=size, sampling=old.sampling and _scaled(old.sampling, factor, factor))
+
+
 def contradictions(profile: CalibrationProfile, info: ImageInfo,
                    candidate: Candidate | None = None) -> list[str]:
     """List facts recorded in both files that differ. Missing facts prove nothing."""
@@ -163,3 +174,17 @@ def find(profiles, info: ImageInfo) -> Matches:
                 for key in ("instrument", "device", "objective")):
             possible.append(profile)
     return Matches(tuple(exact), tuple(possible))
+
+
+def offers(matches: Matches, info: ImageInfo) -> tuple[tuple[CalibrationProfile, ...], tuple[CalibrationProfile, ...]]:
+    """Profiles to choose from, or else one per objective to start a profile for this image size from."""
+    size = info.width, info.height
+    choose = matches.exact or tuple(p for p in matches.possible if p.reference_size in (None, size))
+    if choose:
+        return choose, ()
+    starts = [p for p in matches.possible if rescanned(p, info)] or matches.possible
+    found = {}
+    # Prefer a measured pixel size over one that was itself calculated.
+    for p in sorted(starts, key=lambda p: p.source.startswith(CALCULATED)):
+        found.setdefault((p.collection.casefold(), p.instrument.casefold(), lens_label(p.objective)), p)
+    return (), tuple(p for p in starts if p in found.values())

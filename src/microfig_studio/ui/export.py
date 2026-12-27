@@ -299,7 +299,7 @@ class ExportDialog(QDialog):
             return output.problem, "#f1be75"
         entry, bar = output.entry, output.entry.patch.geometry
         unit, profile, candidate = entry.edits.unit, entry.edits.profile, entry.edits.candidate
-        source = f"from profile {profile.name}" if profile else candidate.source if candidate else "calibrated manually"
+        source = f"from profile {self.workspace.owner.settings.title(profile)}" if profile else candidate.source if candidate else "calibrated manually"
         if not source[:2].isupper():  # Keep acronyms such as OME
             source = source[0].lower() + source[1:]
         length = f"{format_length(convert_length(bar.requested_um, 'µm', unit))} {unit} ({bar.width_px} px)"

@@ -211,13 +211,23 @@ created by the audit.
 ### Save a profile once
 
 Open an image, set its verified pixel size, adjust the scale bar, then choose
-**Calibrate → Save as profile…**. Enter the microscope and objective if the file
-does not name them, and pick a scale bar preset. **New from current scale bar**
-saves the look on screen, plus the bar length if you typed one. **Collection**
-is any group of profiles, such as a lab or imaging center. **More** holds setup, size source, date and notes. Save one profile for each
-configuration that changes the sampling. On a scanning microscope one objective
-can produce 512, 1024 or 2048 pixel images, square or not, at any zoom. The
-suggested name therefore includes the image size, and the zoom if you enter it.
+**Calibrate → Save as profile…**. Choose the microscope and objective from those you
+already use, or type new ones. Typing narrows the list. An objective is a magnification
+and an immersion, such as 40x Oil. The name recorded in the file is shown below it and
+still recognises later images, so check the suggested immersion. Then pick a scale bar
+preset. **New from current scale bar** saves the look on screen, plus the bar length if
+you typed one. **Collection** is any group of profiles, such as a lab or imaging center.
+**More** holds setup, size source, date and notes.
+
+Profiles name themselves: **40x Oil**, with the zoom or image size added only when the same
+microscope and objective have several. **Label** is optional, for anything else that tells
+two setups apart, such as FLIM.
+
+Save one profile for each image size and zoom you use. **Duplicate…** a profile and change
+either one, and the pixel size follows, assuming the same field was scanned. It is marked
+*calculated, please check*, because a cropped camera image keeps its pixel size instead.
+Type a size to replace it. Nothing is calculated for another shape, such as 1024 × 512,
+which may be a smaller region.
 
 Open images that match the new profile exactly and have no pixel size yet receive it at once.
 A warning appears when the pixel size disagrees with the file. Check it, because
@@ -233,17 +243,17 @@ The profile always supplies the pixel size.
 | The card shows | Meaning |
 | --- | --- |
 | ✓ and a profile name | Exactly one profile matched every recorded fact. It is applied with its preset. |
-| Which setup is this? | Several profiles fit, the file only names the camera, or the image size differs. Pick one. |
-| Which setup is this? Same field of view, but another size | The file's sampling shows a saved field at another pixel count. One click applies the profile with its pixel size recalculated. Choose **Save as new…** to have this scan size apply itself next time. |
+| Which setup is this? | Several profiles for this image size fit, or the file only names the camera. Pick one. |
+| No profile for 512 × 512 yet | The setup is known at another image size. **Add a profile for 512 × 512** starts from it with a calculated pixel size. Save it once, and later images of that size find it if the file records its sampling. |
+| Which objective? | The same, but the file does not say which objective was used. Pick the one to start from. |
 | No saved profile fits | Set the pixel size, then save a profile. |
 | A name in amber | The file contradicts the profile, or its OME pixel size differs by more than 1%. Export is blocked until you confirm. |
 
 A camera alone never selects a profile, because it cannot reveal the objective.
-Such files cannot be checked for a wrong choice either. If the image size differs
-and the file cannot show why, state whether it covers a smaller area at the same
-pixel size, the same field at another pixel count, or a resized crop. A crop
-resized back to the original dimensions cannot be detected, so enter its pixel
-size by hand.
+Such files cannot be checked for a wrong choice either. **This is a crop…** uses a saved
+profile without adding one: state whether the image covers a smaller area at the same
+pixel size, the same field at another pixel count, or a resized crop. A crop resized back
+to the original dimensions cannot be detected, so enter its pixel size by hand.
 
 ### Manage and share
 

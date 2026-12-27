@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
 
 from ..calibration import convert_length
 from ..image_io import load_image
-from ..matching import Matches, find, rescanned
+from ..matching import Matches, find, offers
 from ..profiles import TEXT_SIZES, load, save
 from ..rendering import format_length
 from .editor import CalibrationEditor, ScaleBarEditor
@@ -283,7 +283,8 @@ class MainWindow(QMainWindow):
         self.editor = ScaleBarEditor()
         self.card = ProfileCard()
         self.card.browse.clicked.connect(lambda: LibraryDialog(self, True).exec())
-        self.card.save.clicked.connect(lambda: RecordDialog(self, True).exec())
+        self.card.adding.connect(self.add_profile)
+        self.card.cropped.connect(lambda profile: LibraryDialog(self, True, profile).exec())
         self.card.chosen.connect(self.choose_profile)
         self.calibration.layout().insertWidget(0, self.card)
         appearance = self.editor.layout()
@@ -431,7 +432,7 @@ class MainWindow(QMainWindow):
                                       "Set a valid scale bar before exporting")
         status = "Pixel size not set"
         if self.matches.exact or self.matches.possible:
-            status = "Choose a profile"
+            status = "Choose a profile" if offers(self.matches, self.image.info)[0] else "New image size"
         if self.calibration.pending:
             status = "Confirm calibration"
         if spacing:
@@ -442,7 +443,7 @@ class MainWindow(QMainWindow):
             status = f"{length} {unit}  ·  {patch.geometry.width_px} px"
             if self.calibration.profile:
                 name = self.status.fontMetrics().elidedText(
-                    self.calibration.profile.name, Qt.ElideMiddle, px(270))
+                    self.settings.title(self.calibration.profile), Qt.ElideMiddle, px(270))
                 status = f"{name}  ·  {status}"
         self.status.setText(self.preview_note + status if not self.settings_error else "Settings unavailable")
         self.status.setStyleSheet("color: #73e3cc;" if patch else "")
@@ -594,20 +595,17 @@ class MainWindow(QMainWindow):
             return
         panel = self.calibration
         self.card.refresh(
-            self.image.info, self.matches, panel.profile,
+            self.image.info, self.matches, panel.profile, self.settings.title,
             self.settings.preset(panel.profile) if panel.profile else None,
             panel.pending or panel.candidate, pending=panel.pending is not None,
             spacing=self.editor.spacing)
 
     def choose_profile(self, profile):
-        """Ask how the image relates to the setup only when the file cannot tell."""
-        info = self.image.info
-        if profile.reference_size in (None, (info.width, info.height)):
-            self.use_profile(profile, profile.for_image(info, history="unchanged"))
-        elif rescanned(profile, info):
-            self.use_profile(profile, profile.for_image(info, history="resize"))
-        else:
-            LibraryDialog(self, True, profile).exec()
+        self.use_profile(profile, profile.for_image(self.image.info, history="unchanged"))
+
+    def add_profile(self, start):
+        """Save this setup, starting from the same objective at another image size if there is one."""
+        (RecordDialog(self, True, info=self.image.info, base=start) if start else RecordDialog(self, True)).exec()
 
     def use_profile(self, profile, candidate):
         """Apply the measurement and its default look together."""
@@ -623,14 +621,16 @@ class MainWindow(QMainWindow):
             return
         panel, info = self.calibration, self.image.info
         applied = panel.profile and panel.profile.profile_id == profile.profile_id
-        if self.editor.spacing == profile.spacing and (applied or new) \
+        accepted = self.editor.spacing == profile.spacing
+        untouched = new and self.editor.spacing is None and panel.pending is None
+        if (accepted and (applied or new) or untouched) \
                 and profile.reference_size == (info.width, info.height):
             candidate = profile.for_image(info, history="unchanged")
             if applied:
                 panel.apply_profile(profile, candidate)
             else:
                 self.use_profile(profile, candidate)
-            if panel.pending:
+            if panel.pending and accepted:
                 panel.confirm_override()  # This spacing was already accepted for this image
         self.library_changed()
 

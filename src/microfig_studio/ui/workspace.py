@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
 
 from ..calibration import CalibrationProfile, Candidate, Spacing
 from ..image_io import load_image
-from ..matching import find, fingerprint
+from ..matching import find, fingerprint, offers
 from ..models import ImageInfo
 from ..rendering import Annotation, Style
 from ..shots import copy_size, follow, group, links, member_name, shot_name, size_key
@@ -407,7 +407,7 @@ class Workspace(QWidget):
         if entry.result or entry.patch:
             return entry.result or "Ready"
         if entry.reason == "Needs pixel size" and any(self.matches(entry)):
-            return "Choose profile"
+            return "Choose profile" if offers(self.matches(entry), entry.info)[0] else "New image size"
         return entry.reason
 
     def paint_row(self, entry):

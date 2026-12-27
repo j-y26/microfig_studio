@@ -149,3 +149,17 @@ def test_resize_preserves_decimal_tie(image, profile):
 def test_conversion_overflow():
     with pytest.raises(ValueError, match="range"):
         convert_length(1e308, "mm")
+
+
+@pytest.mark.parametrize("size,zoom,expected", [
+    ((1024, 1024), 1, 0.2), ((2048, 2048), 1, 0.1), ((512, 512), 1, 0.4), ((1024, 1024), 2, 0.1),
+    ((2048, 2048), 2, 0.05), ((1024, 512), 1, None), (None, 1, None), ((2048, 2048), None, None)])
+def test_same_field_at_another_size_or_zoom(size, zoom, expected):
+    profile = CalibrationProfile("", "", Spacing(0.2, 0.2), "Test", (1024, 1024), zoom=1)
+    assert profile.at(size, zoom) == (expected and Spacing(expected, expected))
+
+
+def test_unknown_originals_calculate_nothing():
+    profile = CalibrationProfile("", "", Spacing(0.2), "Test")
+    assert profile.at(None, None) == Spacing(0.2)
+    assert profile.at((512, 512), None) is None and profile.at(None, 2) is None

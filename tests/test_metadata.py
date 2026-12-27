@@ -97,7 +97,7 @@ def test_library_hierarchy_and_name_scope(window, paths):
     assert [places[2].child(i).text(0) for i in range(2)] == ["Alpha", "Beta"]
     tree.setCurrentItem(places[3].child(0))
     (_, row), = browser.rows
-    assert row.text(3) == "1.25"
+    assert row.text(2) == "1.25"
     # Nothing identifies this file, so no profile is preselected.
     assert browser.item is None and not browser.apply_button.isEnabled()
     browser.search.setText("Beta")

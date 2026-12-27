@@ -12,6 +12,7 @@ from PySide6.QtCore import QIODevice, QSaveFile
 
 from .calibration import CalibrationProfile, Fingerprint, Spacing, convert_length
 from .image_io import COMPRESSION
+from .matching import lens, lens_label
 from .naming import Options
 from .rendering import CORNERS, LENGTHS, SIDES, Style, default_margin_y
 
@@ -33,10 +34,30 @@ class Preset:
     profile_id: str = field(default_factory=lambda: str(uuid4()))
 
 
+def own_label(profile):
+    """What the user called a profile. Earlier versions suggested names that only repeat the fields."""
+    size = "×".join(map(str, profile.reference_size or ()))
+    for glass in (lens(profile.objective), lens_label(profile.objective)):
+        parts = [re.escape(p) for p in (profile.instrument.strip(), glass) if p]
+        parts += [r"zoom [\d.]+"] * bool(profile.zoom) + [size] * bool(size)
+        if re.fullmatch(" · ".join(parts), profile.name):
+            return ""
+    return profile.name
+
+
+def _setup(profile):
+    return profile.collection.casefold(), profile.instrument.casefold(), lens_label(profile.objective).casefold()
+
+
 def _name_key(item):
-    """Configuration names need only be unique within the same instrument."""
-    scope = (item.collection.casefold(), item.instrument.casefold()) if isinstance(item, CalibrationProfile) else ()
-    return (*scope, item.name.casefold())
+    """What tells records apart: the name of a preset, the setup and label of a profile."""
+    if isinstance(item, Preset):
+        return item.name.casefold()
+    return (*_setup(item), item.zoom, item.reference_size, own_label(item).casefold())
+
+
+def _dimensions(profile):
+    return "{} × {}".format(*profile.reference_size) if profile.reference_size else "any size"
 
 
 @dataclass(frozen=True)
@@ -55,11 +76,22 @@ class Settings:
         """Number a name that is already taken by another record of the same kind."""
         kind = "profiles" if isinstance(item, CalibrationProfile) else "presets"
         names = {_name_key(r) for r in getattr(self, kind)}
-        name, n = item.name, 2
-        while _name_key(replace(item, name=name)) in names:
-            name = f"{item.name} ({n})"
+        base, result, n = item.name if kind == "presets" else own_label(item), item, 2
+        while _name_key(result) in names:
+            result = replace(item, name=f"{base} ({n})".strip())
             n += 1
-        return replace(item, name=name)
+        return result
+
+    def title(self, profile):
+        """Such as 40x Oil. Zoom and image size appear only where they tell profiles apart."""
+        siblings = [p for p in self.profiles if _setup(p) == _setup(profile)]
+        parts = [lens_label(profile.objective)]
+        if profile.zoom and len({p.zoom for p in siblings} | {profile.zoom}) > 1:
+            parts.append(f"zoom {profile.zoom:g}")
+        if len({p.reference_size for p in siblings} | {profile.reference_size}) > 1:
+            parts.append(_dimensions(profile))
+        parts.append(own_label(profile))
+        return " · ".join(filter(None, parts)) or (_dimensions(profile) if profile.reference_size else "No objective")
 
     def put(self, item):
         """Replace only the specified ID. Display names never identify records."""
@@ -67,7 +99,12 @@ class Settings:
         records = getattr(self, kind)
         remaining = tuple(r for r in records if r.profile_id != item.profile_id)
         if any(_name_key(r) == _name_key(item) for r in remaining):
-            raise ValueError("That name is already used. Choose a different name.")
+            if kind == "presets":
+                raise ValueError("That name is already used. Choose a different name.")
+            label = own_label(item)
+            raise ValueError(f"You already have {lens_label(item.objective) or 'a profile'} at {_dimensions(item)}"
+                             + (f" labelled {label}" if label else "")
+                             + f". Change the size or zoom, or {'the' if label else 'add a'} label.")
         return replace(self, **{kind: remaining + (item,)})
 
     def preset(self, profile):
@@ -94,7 +131,7 @@ class Settings:
         ids = {p.profile_id for p in profiles}
         result = replace(self, profiles=tuple(p for p in self.profiles if p.profile_id not in ids))
         for item in profiles:
-            result = result.put(result.unique(replace(item, **place)))
+            result = result.put(result.unique(replace(item, name=own_label(item), **place)))
         return result
 
     def _look(self, profile):
@@ -103,9 +140,12 @@ class Settings:
 
     def _equal(self, mine, other, item):
         """Equal content under any ID. A copy may carry a number after its name."""
-        if not re.fullmatch(re.escape(item.name) + r"( \(\d+\))?", mine.name):
+        profile = isinstance(item, CalibrationProfile)
+        bases = {item.name, own_label(item)} if profile else {item.name}
+        if not (mine.name == item.name or profile and own_label(mine) == own_label(item)
+                or any(re.fullmatch(re.escape(b) + r" ?\(\d+\)", mine.name) for b in bases)):
             return False
-        if isinstance(item, CalibrationProfile):
+        if profile:
             if mine.preset_id != item.preset_id and self._look(mine) != other._look(item):
                 return False
             mine = replace(mine, preset_id=item.preset_id)
@@ -276,7 +316,7 @@ def decode(raw: bytes) -> Settings:
                 raise ValueError("Expected a list of records.")
             for row in data[kind]:
                 key, name = row["profile_id"], row["name"]
-                if not key.strip() or key in ids or not name.strip():
+                if not key.strip() or key in ids or not (name.strip() or kind == "profiles"):
                     raise ValueError("Missing or duplicate ID or name.")
                 ids.add(key)
                 if kind == "profiles":
@@ -286,7 +326,8 @@ def decode(raw: bytes) -> Settings:
                     convert_length(row["length"] if row.get("length") is not None else 1,
                                    row.get("unit", "µm"))
                     records.append(Preset(**row))
-                scoped_name = _name_key(records[-1])
+                # Files from before titles may hold one setup under two names.
+                scoped_name = _name_key(records[-1]), records[-1].name.casefold()
                 if scoped_name in names:
                     raise ValueError("Duplicate entry name in this group.")
                 names.add(scoped_name)

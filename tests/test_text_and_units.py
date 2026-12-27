@@ -69,7 +69,8 @@ def test_one_profile_gives_one_bar_height(window, tmp_path):
     assert window.workspace.open([write_tag(tmp_path / "c3.tif", 0.5, size=512).path])
     # The same field scanned with more pixels.
     assert window.workspace.open([write_tag(tmp_path / "d4.tif", 0.25, size=1024).path])
-    window.choose_profile(window.settings.profiles[0])
+    profile = window.settings.profiles[0]
+    window.use_profile(profile, profile.for_image(window.image.info, history="resize"))
     heights = {e.info.path.stem: e.patch.rgba.shape[0] for e in window.workspace.entries}
     assert heights["b2"] == heights["c3"] == 8 and heights["d4"] == 15
 

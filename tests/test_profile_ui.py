@@ -1,6 +1,7 @@
 """Profile card, save dialog and browser, driven through the window."""
 
 from dataclasses import replace
+from datetime import date
 
 import numpy as np
 import pytest
@@ -32,17 +33,16 @@ def test_save_then_reopen_without_clicks(window, paths):
     assert dialog.warning.isHidden()
     dialog.fields["instrument"].setText("Scanner")
     dialog.fields["objective"].setText("Lens 40X oil")  # Reads as 40x Oil
-    assert dialog.name.text() == "Scanner · 40x Oil · 64×64"
     dialog.store()
     # The new profile is used at once and linked to a preset with the typed length.
     profile, = window.settings.profiles
-    assert window.calibration.profile == profile and card.name == "✓ Scanner · 40x Oil · 64×64"
+    assert window.calibration.profile == profile and card.name == "✓ 40x Oil" and card.place == "Scanner"
     preset = window.settings.preset(profile)
     assert (preset.name, preset.length) == ("Scanner · 40x Oil", 3)
     assert window.open_path(paths[0])
     assert window.editor.spacing == Spacing(0.2, 0.2) and window.editor.length.text() == "3"
     assert "file resolution" in card.reason.text() and card.preset.full.startswith("Preset · Scanner · 40x Oil")
-    assert window.status.text().startswith("Scanner · 40x Oil")
+    assert window.status.text().startswith("40x Oil")
     # A manual edit leaves the profile and offers it again.
     window.calibration.x.setText("0.3")
     assert window.calibration.profile is None and len(card.buttons) == 1
@@ -78,36 +78,112 @@ def test_camera_only_offers_objectives(window, paths):
     ten = replace(saved(info, "Ten", Spacing(0.1, 0.1)), objective="10x", profile_id="ten")
     window.settings = Settings().put(four).put(ten)
     assert window.open_path(paths[0])
-    assert [b.text() for b in window.card.buttons] == ["4x", "10x"]
+    assert [b.text() for b in window.card.buttons] == ["4x · Four", "10x · Ten"]
     assert "Maker Cam-1" in window.card.reason.text() and window.editor.spacing is None
     window.card.buttons[1].click()
     assert window.editor.spacing == ten.spacing and not window.card.buttons
     assert "Chosen by you" in window.card.reason.text()
 
 
-def test_size_difference_asks_for_history(window, paths, monkeypatch):
-    profile = saved(write_tag(paths[0], 0.2, 64), "Full", Spacing(0.2, 0.2))
+def catch(monkeypatch, name, change=lambda dialog: dialog.store()):
+    """Handle a dialog the main window opens, and return those opened."""
+    opened = []
+
+    class Dialog(getattr(main_window, name)):
+        def exec(self):
+            opened.append(self)
+            change(self)
+            return self.result()
+
+    monkeypatch.setattr(main_window, name, Dialog)
+    return opened
+
+
+def test_crop_is_behind_a_click(window, paths, monkeypatch):
+    profile = replace(saved(write_tag(paths[0], 0.2, 64), "", Spacing(0.2, 0.2)), objective="40x Oil")
     write_tag(paths[0], 0.2, 32)
     window.settings = Settings().put(profile)
     assert window.open_path(paths[0]) and window.editor.spacing is None
-    assert "size differs" in window.card.reason.text()
-    opened = []
+    card = window.card
+    assert card.name == "No profile for 32 × 32 yet" and card.save.text() == "Add a profile for 32 × 32"
+    assert card.save.isEnabled() and not card.crop.isHidden() and not card.buttons
 
-    class Browser(LibraryDialog):
-        def exec(self):
-            opened.append(self)
-            assert self.item == profile and not self.apply_button.isEnabled()
-            self.history.setCurrentIndex(self.history.findData("crop"))
-            self.apply_button.click()
+    def crop(browser):
+        assert browser.item == profile and not browser.apply_button.isEnabled()
+        browser.history.setCurrentIndex(browser.history.findData("crop"))
+        browser.apply_button.click()
 
-    monkeypatch.setattr(main_window, "LibraryDialog", Browser)
-    window.card.buttons[0].click()
-    assert opened and window.editor.spacing == Spacing(0.2, 0.2)
-    assert "Smaller area, same pixel size" in window.card.reason.text()
+    opened = catch(monkeypatch, "LibraryDialog", crop)
+    card.crop.click()
+    assert opened and window.editor.spacing == Spacing(0.2, 0.2) and card.crop.isHidden()
+    assert "Smaller area, same pixel size" in card.reason.text() and window.settings.profiles == (profile,)
+
+
+def test_camera_asks_for_the_objective(window, paths, monkeypatch):
+    info = write_camera(paths[0], 128)
+    look = Preset("Look", Style())
+    settings = Settings().put(look)
+    for glass, um in (("4x Air", 0.5), ("10x Air", 0.2)):
+        for size in (128, 256):  # Several sizes of one objective are one choice
+            item = replace(saved(info, "", Spacing(um * 128 / size, um * 128 / size)), objective=glass, preset_id=look.profile_id,
+                           reference_size=(size, size), profile_id=f"{glass}{size}")
+            settings = settings.put(item)
+    window.settings = settings
+    write_camera(paths[0], 64)
+    assert window.open_path(paths[0])
+    card = window.card
+    assert card.name == "Which objective?" and [b.text() for b in card.buttons] == ["4x Air", "10x Air"]
+    dialogs = catch(monkeypatch, "RecordDialog")
+    card.buttons[1].click()
+    assert "calculated, please check" in dialogs[0].summary.text()
+    new = window.settings.profiles[-1]
+    assert (new.objective, new.reference_size, new.spacing) == ("10x Air", (64, 64), Spacing(0.4, 0.4))
+    # A camera file can never match by itself, but this image was the one described.
+    assert window.calibration.profile == new and window.export_button.isEnabled()
+    assert window.settings.preset(new) == look
+
+
+def test_same_size_is_offered_first(window, paths):
+    info = write_camera(paths[0])
+    small = replace(saved(info, ""), objective="4x Air")
+    large = replace(small, reference_size=(128, 128), profile_id="large")
+    window.settings = Settings().put(small).put(large)
+    assert window.open_path(paths[0])
+    button, = window.card.buttons
+    assert button.text() == "4x Air · 64 × 64" and window.card.name == "Which setup is this?"
+    button.click()
+    assert window.calibration.profile == small
+
+
+def test_typed_size_is_kept(window, paths, monkeypatch):
+    profile = replace(saved(write_tag(paths[0], 0.2, 64), "", Spacing(0.2, 0.2)), objective="40x Oil")
+    window.settings = Settings().put(profile)
+    write_tag(paths[0], 0.2, 32)
+    assert window.open_path(paths[0])
+    window.calibration.x.setText("0.21")
+
+    def check(dialog):
+        assert dialog.size.text() == "0.21" and dialog.fields["source"].text() == "Calibrated manually"
+        assert "calculated" not in dialog.summary.text()
+        dialog.size.setText("0.4")
+        dialog.store()
+
+    catch(monkeypatch, "RecordDialog", check)
+    window.card.save.click()
+    assert window.settings.profiles[-1].spacing == Spacing(0.4, 0.4)
+    assert window.editor.spacing == Spacing(0.21, 0.21) and window.calibration.profile is None
+
+
+def test_recorded_size_beats_a_calculated_one(window, paths):
+    write_ome(paths[0], 'PhysicalSizeX="0.2" PhysicalSizeY="0.2"')
+    info = inspect_image(paths[0])
+    base = replace(saved(info, "", Spacing(0.1, 0.1)), objective="25x Oil", reference_size=(1024, 256))
+    dialog = RecordDialog(window, True, info=info, base=base)
+    assert dialog.size.text() == "0.2" and dialog.fields["source"].text() == "OME physical pixel size"
+    assert dialog.objective() == "25x Oil" and "calculated" not in dialog.summary.text()
 
 
 @pytest.mark.parametrize("name,lines", [
-    ("Stellari 8 · 40x · zoom 2.1 · 2048×2048", ("✓ Stellari 8", "40x · zoom 2.1 · 2048×2048")),
     ("Short", ("✓ Short", "")),
     ("Core facility confocal with the 40x oil lens", None),
     ("An_unbroken_name_that_is_far_too_long_for_the_inspector_2048x2048", None),
@@ -146,28 +222,27 @@ def scan(path, width, height, field=138.21):
 
 
 @pytest.mark.parametrize("size", [512, 2048])
-def test_same_field_at_another_scan_size(window, paths, size):
-    profile = replace(saved(scan(paths[0], 1024, 1024), "Scan · 40x · 1024×1024", Spacing(0.135, 0.135)),
-                      instrument="Scan", objective="40x")
-    window.settings = Settings().put(profile)
+def test_new_size_is_added(window, paths, monkeypatch, size):
+    look = Preset("Look", Style())
+    profile = replace(saved(scan(paths[0], 1024, 1024), "", Spacing(0.135, 0.135)), instrument="Scan", objective="40x Oil",
+                      preset_id=look.profile_id, verified_on=date(2026, 1, 1))
+    window.settings = Settings().put(look).put(profile)
     scan(paths[0], size, size)
     assert window.open_path(paths[0]) and window.editor.spacing is None
-    assert f"{size} × {size}" in window.card.reason.text()
-    browser = LibraryDialog(window, True, profile)
-    assert browser.history.currentData() == "resize" and browser.apply_button.isEnabled()
-    window.card.buttons[0].click()
-    assert window.editor.spacing.x == pytest.approx(0.135 * 1024 / size)
-    assert window.export_button.isEnabled()
-    # Saved once, this scan size applies itself without touching the first profile.
-    dialog = RecordDialog(window, True)
-    assert dialog.name.text() == f"Scan · 40x · {size}×{size}"
-    dialog.store()
-    assert window.calibration.profile.reference_size == (size, size)
+    assert window.card.save.text() == f"Add a profile for {size} × {size}" and window.status.text() == "New image size"
+    dialogs = catch(monkeypatch, "RecordDialog")
+    window.card.save.click()
+    assert "calculated, please check" in dialogs[0].summary.text() and dialogs[0].warning.isHidden()
+    new = window.settings.profiles[-1]
+    assert new.reference_size == (size, size) and new.spacing.x == pytest.approx(0.135 * 1024 / size)
+    assert (new.source, new.verified_on, new.preset_id) == ("Calculated from 1024 × 1024", None, look.profile_id)
+    assert window.calibration.profile == new and window.export_button.isEnabled()
+    assert window.card.name == f"✓ 40x Oil · {size} × {size}" and window.settings.profiles[0] == profile
+    # From now on each size applies its own profile.
     for side in (size, 1024):
         scan(paths[0], side, side)
         assert window.open_path(paths[0])
         assert window.calibration.profile.reference_size == (side, side)
-        assert window.editor.spacing.x == pytest.approx(0.135 * 1024 / side)
 
 
 def test_scan_region_and_zoom_are_not_the_same_field(window, paths):
@@ -183,6 +258,21 @@ def test_scan_region_and_zoom_are_not_the_same_field(window, paths):
         scan(paths[0], side, side, field=100)
         assert window.open_path(paths[0])
         assert window.matches == ((), ()) and window.editor.spacing is None
+
+
+def test_long_microscope_cannot_hide_the_objective(window, qt, paths):
+    scope = "Nikon A1R Confocal Microscope w/FCS + FLIM"
+    info = write_tag(paths[0], 0.2)
+    profile = replace(saved(info, "", Spacing(0.2, 0.2)), instrument=scope, objective="40x Oil")
+    window.settings = Settings().put(profile)
+    assert window.open_path(paths[0])
+    window.calibration_tab.click()
+    qt.processEvents()
+    card = window.card
+    assert card.title.text() == "✓ 40x Oil" and card.subtitle.full == scope
+    assert card.subtitle.fontMetrics().horizontalAdvance(card.subtitle.text()) <= card.inner_width()
+    window.calibration.x.setText("0.3")
+    assert [b.text() for b in card.buttons] == ["40x Oil"] and scope in card.buttons[0].toolTip()
 
 
 def test_acquisition_is_listed_by_default(window, paths):
@@ -350,7 +440,6 @@ def test_objective_from_file(window, paths):
 def test_immersion_can_be_changed(window, paths):
     dialog = RecordDialog(window, True, info=write_lens(paths[0]))
     choose(dialog, "Oil")
-    assert "40x Oil" in dialog.name.text()
     dialog.store()
     assert window.settings.profiles[0].objective == "40x Oil"
     assert window.open_path(paths[0])
@@ -383,8 +472,8 @@ def test_untouched_objective_survives(window):
 
 def test_same_magnification_offers(window, paths):
     info = write_camera(paths[0])
-    air = replace(saved(info, "First"), objective="40x Air")
-    oil = replace(saved(info, "Second"), objective="40x Oil", profile_id="oil")
+    air = replace(saved(info, ""), objective="40x Air")
+    oil = replace(saved(info, ""), objective="40x Oil", profile_id="oil")
     window.settings = Settings().put(air).put(oil)
     assert window.open_path(paths[0])
     assert [b.text() for b in window.card.buttons] == ["40x Air", "40x Oil"] and window.card.columns == 2

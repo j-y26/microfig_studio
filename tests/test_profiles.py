@@ -10,7 +10,7 @@ import tifffile as tif
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 from microfig_studio.calibration import CalibrationProfile, Spacing
-from microfig_studio.profiles import Preset, Settings, decode, encode, library_path, load, save
+from microfig_studio.profiles import Preset, Settings, decode, encode, library_path, load, own_label, save
 from microfig_studio.rendering import Style
 from microfig_studio.ui.library import ImportDialog, LibraryDialog, RecordDialog
 from microfig_studio.ui.main_window import MainWindow
@@ -260,3 +260,52 @@ def test_reselect_and_resized_crop(image_window, profile):
     browser.apply()
     assert w.editor.candidate.crop_size == (640, 320)
     assert w.editor.spacing == Spacing(0.25, 0.5)
+
+
+def setup(size=(1024, 1024), zoom=None, **more):
+    values = dict(name="", instrument="Scope", objective="40x Oil", collection="Lab") | more
+    return CalibrationProfile(configuration="", spacing=Spacing(0.2, 0.2), source="Test", reference_size=size,
+                              zoom=zoom, **values)
+
+
+def titles(*items):
+    settings = Settings(profiles=items)
+    return [settings.title(p) for p in items]
+
+
+def test_titles():
+    big = (2048, 2048)
+    assert titles(setup()) == ["40x Oil"]
+    assert titles(setup(), setup(big)) == ["40x Oil · 1024 × 1024", "40x Oil · 2048 × 2048"]
+    assert titles(setup(zoom=1.0), setup(zoom=2.0)) == ["40x Oil · zoom 1", "40x Oil · zoom 2"]
+    assert titles(setup(), setup(big, instrument="Other"), setup(big, objective="40x Air")) == ["40x Oil", "40x Oil", "40x Air"]
+    assert titles(setup(name="FLIM"), setup(None)) == ["40x Oil · 1024 × 1024 · FLIM", "40x Oil · any size"]
+
+
+def test_title_without_objective():
+    assert titles(setup(objective="", name="Basement")) == ["Basement"]
+    assert titles(setup(objective="")) == ["1024 × 1024"]
+    assert titles(setup(None, objective="")) == ["No objective"]
+
+
+def test_older_names():
+    old = [setup(name="Scope · 40x · 1024×1024"), setup((512, 512), 2.1, name="Scope · 40x · zoom 2.10 · 512×512"),
+           setup(name="Basement"), setup(name="Scope · 40x · 1024×1024 (2)")]
+    assert [own_label(p) for p in old] == ["", "", "Basement", "Scope · 40x · 1024×1024 (2)"]
+    settings = decode(encode(Settings(profiles=tuple(old)), portable=True))
+    assert settings.profiles == tuple(old)
+    # A renamed microscope must not turn a suggested name into a label.
+    assert [own_label(p) for p in settings.move(old[:1], instrument="New").profiles[-1:]] == [""]
+
+
+def test_same_setup_twice():
+    first = setup(name="Scope · 40x · 1024×1024")
+    settings = Settings().put(first)
+    with pytest.raises(ValueError, match="You already have 40x Oil at 1024 × 1024. Change the size or zoom, or add a label."):
+        settings.put(setup())
+    settings = settings.put(setup(name="FLIM")).put(setup((512, 512)))
+    assert len(settings.profiles) == 3
+    # An import numbers a clash instead, and recognises it the next time.
+    other = Settings().put(replace(setup(), spacing=Spacing(0.3, 0.3)))
+    merged = settings.merge(other)
+    assert own_label(merged.profiles[-1]) == "(2)" and merged.merge(other) == merged

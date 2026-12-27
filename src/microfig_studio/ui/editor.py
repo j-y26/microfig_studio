@@ -245,7 +245,7 @@ class CalibrationEditor(QWidget):
         if candidate:
             differs = contradictions(self.profile, self.info, candidate) if self.profile else []
             if differs:
-                message = (f"This file does not match {self.profile.name}. Different "
+                message = (f"This file does not match the chosen profile. Different "
                            f"{', '.join(differs)}. Confirm only if you are sure.")
             elif self.detected and Calibration((self.detected, candidate)).conflict:
                 differs = True

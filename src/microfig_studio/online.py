@@ -79,14 +79,14 @@ def build_index(folder: Path) -> tuple[bytes, list[str]]:
         names.add(name.casefold())
         for item in library.profiles:
             if item.profile_id in ids:
-                refuse(f"{item.name} is also in {ids[item.profile_id]}.")
+                refuse(f"{library.title(item)} is also in {ids[item.profile_id]}.")
             ids[item.profile_id] = where
             if "placeholder" in f"{item.name} {item.source} {item.notes} {item.configuration}".casefold():
-                refuse(f"{item.name} is a placeholder.")
+                refuse(f"{library.title(item)} is a placeholder.")
             if item.verified_on is None or re.search(r"not\b.*\bverified", item.source, re.I):
-                warnings.append(f"{where}: {item.name} has no verification date or is marked as not verified.")
+                warnings.append(f"{where}: {library.title(item)} has no verification date or is marked as not verified.")
             if item.fingerprint is None:
-                warnings.append(f"{where}: {item.name} cannot recognise images.")
+                warnings.append(f"{where}: {library.title(item)} cannot recognise images.")
         scopes = sorted({p.instrument for p in library.profiles if p.instrument}, key=str.casefold)
         rows.append(asdict(Collection(name, where, tuple(scopes), len(library.profiles))))
     text = json.dumps({"version": VERSION, "collections": rows}, indent=2, ensure_ascii=False) + "\n"

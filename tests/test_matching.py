@@ -10,7 +10,7 @@ from test_metadata import write_ome
 
 from microfig_studio.calibration import CalibrationProfile, Spacing
 from microfig_studio.image_io import inspect_image
-from microfig_studio.matching import contradictions, find, fingerprint, lens_label, split_lens, suggest_lens
+from microfig_studio.matching import contradictions, evidence_for, find, fingerprint, lens_label, split_lens, suggest_lens
 from microfig_studio.metadata import Acquisition
 from microfig_studio.profiles import Preset, Settings, decode, encode
 from microfig_studio.rendering import Style
@@ -189,3 +189,19 @@ def test_split_lens(text, parts):
 def test_suggest_lens(paths, name, na, parts):
     info = replace(write_tag(paths[0], 0.2), acquisition=Acquisition(objective=name, na=na))
     assert suggest_lens(info) == parts
+
+
+def test_evidence_for_another_size(paths):
+    info = write_tag(paths[0], 0.2)
+    profile = replace(saved(info, spacing=Spacing(0.21, 0.21)), zoom=1)
+    old = profile.fingerprint
+    assert evidence_for(profile, (64, 64), 1, profile.spacing) == old
+    new = evidence_for(profile, (128, 128), 1, Spacing(0.105, 0.105))
+    assert new.size == (128, 128) and new.sampling.x == pytest.approx(old.sampling.x / 2)
+    assert replace(new, size=old.size, sampling=old.sampling) == old
+    assert evidence_for(profile, (64, 64), 2, Spacing(0.105, 0.105)) is not None
+    # The file would record another zoom in its own words, which cannot be guessed.
+    told = replace(profile, fingerprint=replace(old, zoom="1.0"))
+    assert evidence_for(told, (64, 64), 2, Spacing(0.105, 0.105)) is None
+    assert evidence_for(replace(profile, fingerprint=None), (64, 64), 1, profile.spacing) is None
+    assert evidence_for(profile, None, 1, profile.spacing) is None
