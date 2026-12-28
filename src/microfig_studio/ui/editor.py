@@ -68,6 +68,7 @@ class CalibrationEditor(QWidget):
     """Own the per-image measurement independently of the appearance controls."""
 
     spacing_changed = Signal(object)
+    size_committed = Signal()
 
     def __init__(self):
         super().__init__()
@@ -151,6 +152,11 @@ class CalibrationEditor(QWidget):
         layout.addWidget(self.next_button)
         self.x.textChanged.connect(self.validate)
         self.y.textChanged.connect(self.validate)
+        # Keep the local preview live. Publish manual edits only on Enter or
+        # focus loss, after both fields have been validated together.
+        self.x.editingFinished.connect(self.size_committed)
+        self.y.editingFinished.connect(self.size_committed)
+        self.non_square.clicked.connect(self.size_committed.emit)
         self.units.currentTextChanged.connect(self.change_unit)
         self.split_axes(False)
 
@@ -271,6 +277,7 @@ class CalibrationEditor(QWidget):
         self.next_button.setEnabled(True)
         self.show_field(self.candidate.spacing)
         self.spacing_changed.emit(self.candidate.spacing)
+        self.size_committed.emit()
 
     def apply_profile(self, profile, candidate):
         """Show effective spacing without a transient mix of old and new axes."""
@@ -289,6 +296,8 @@ class CalibrationEditor(QWidget):
         message = ("Set by the profile above." if profile
                    else f"Using {candidate.source}.")
         self.emit_choice(candidate, message, retain_source=True)
+        if self.candidate:
+            self.size_committed.emit()
 
     def reset_image(self, info):
         self.info = info

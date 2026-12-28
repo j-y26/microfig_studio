@@ -131,10 +131,12 @@ differs. The last word can be anything: `20X_DAPI`, `20X_my stain` and `20X_Merg
 A last part that is only a number or magnification (`001`, `20x`) keeps files apart.
 
 - Click the arrow to fold a group. Click its name to select all its images.
-- **Settings are shared inside a group.** Changing the pixel size, bar length or look of one image
-  changes the others that had the same value. Values you set differently stay. Colors and
-  **Show scale bar** belong to each image.
-- An image whose OME pixel size conflicts still needs its own confirmation.
+- **Pixel size** updates the current preview as you type. Press Enter or leave the field
+  to share a valid measurement with linked images. Clearing the field, entering an invalid
+  value or leaving an override unconfirmed keeps the other images' measurements intact.
+  Each image with a conflicting OME pixel size requires its own confirmation.
+- Bar length and appearance changes follow immediately on images that had matching settings.
+  Colors and **Show scale bar** belong to each image.
 - A file opened later joins its group. It takes the pixel size if the file records none and all
   images of the group agree. Use **Apply to…** for bar length and look.
 - Right-click to **Group** any images of equal size, **Ungroup**, or **Take out of group**. Settings stay.

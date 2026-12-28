@@ -25,9 +25,10 @@ class Change:
 
 
 def size_text(spacing):
-    if spacing.y is None or spacing.y == spacing.x:
-        return f"{spacing.x:.6g}"
-    return f"{spacing.x:.6g} × {spacing.y:.6g}"
+    x = format_length(spacing.x)
+    if spacing.y == spacing.x:
+        return x
+    return f"{x} × {format_length(spacing.y) if spacing.y is not None else '?'}"
 
 
 def length_text(edits):
@@ -56,7 +57,7 @@ def changes(workspace, source, targets, *, size, length, look):
         if size and source.spacing:
             kept = mismatch(source, entry)
             if not kept:
-                updated = copy_size(edits, updated, entry.info)
+                updated = copy_size(source, updated, entry.info)
         # The hidden inspector gives the same answer as the live one.
         trial = replace(entry)
         workspace.evaluate(trial, updated)
@@ -64,7 +65,8 @@ def changes(workspace, source, targets, *, size, length, look):
         caution = False
         if size and source.spacing and not kept:
             new = size_text(source.spacing)
-            caution = bool(old) and size_text(old) != new
+            # Compare actual measurements, including whether Y is known.
+            caution = old is not None and old != source.spacing
             if caution or not old:
                 parts.append(f"{size_text(old)} → {new} µm/px" if old else f"{new} µm/px")
             # Without evidence in the source file, the target's own record is the only warning.

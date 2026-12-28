@@ -83,6 +83,8 @@ class Entry:
     edits: Edits = None
     saved: Edits = None  # As opened or last exported
     spacing: Spacing | None = None  # Accepted pixel size
+    # Used only to remember links across a draft. Never render from this key.
+    committed_size: tuple[CalibrationProfile | None, Spacing] | None = None
     patch: Annotation | None = None
     reason: str = ""
     result: str = ""
@@ -184,6 +186,7 @@ class Workspace(QWidget):
         return find(settings.profiles, entry.info)
 
     def evaluate(self, entry, edits=None):
+        previous = size_key(entry)
         panel, bar = self.panel, self.bar
         bar.reset_image(entry.info)
         panel.reset_image(entry.info)
@@ -200,6 +203,8 @@ class Workspace(QWidget):
         else:
             edits.restore(panel, bar)
         entry.capture(panel, bar)
+        if edits is None or size_key(entry) != previous:
+            entry.committed_size = size_key(entry)
 
     def open(self, paths):
         """Add images. An open file is selected instead, and read again only if it changed on disk."""
@@ -271,11 +276,13 @@ class Workspace(QWidget):
 
     def fill_size(self, new, known):
         """Give later channels the pixel size of their shot, if all its images agree on one."""
-        if not known or not all(e.spacing for e in known) or len({size_key(e.edits) for e in known}) > 1:
+        if not known or not all(e.spacing and size_key(e) == e.committed_size for e in known):
+            return
+        if len({e.committed_size for e in known}) > 1:
             return
         for entry in new:
-            if size_key(entry.edits) is None and fingerprint(entry.info).sampling is None:
-                self.evaluate(entry, copy_size(known[0].edits, entry.edits, entry.info))
+            if not entry.spacing and not entry.edits.pending and fingerprint(entry.info).sampling is None:
+                self.evaluate(entry, copy_size(known[0], entry.edits, entry.info))
                 entry.saved = entry.edits  # Like a matching profile, this is how the image opened
 
     def members(self, shot):
@@ -384,12 +391,24 @@ class Workspace(QWidget):
         """Settle now what is shared, so numbers passed while typing cannot link images by chance."""
         self.capture()
         source = self.current
-        self.linked = {e: links(source.edits, e.edits, source.info, e.info)
+        self.linked = {e: links(source, e)
                        for e in self.members(source.shot) if e is not source} if source else {}
+
+    def commit_size(self):
+        """Publish an accepted measurement once, including confirmation with unchanged text."""
+        source = self.current
+        if self.busy or not source or size_key(source) is None:
+            return
+        source.committed_size = size_key(source)
+        for entry, linked in self.linked.items():
+            if "size" not in linked or entry.edits.pending or size_key(entry) == source.committed_size:
+                continue
+            self.evaluate(entry, copy_size(source, entry.edits, entry.info))
+            self.paint_row(entry)
 
     def share(self):
         for entry, linked in self.linked.items():
-            edits = follow(self.current.edits, entry.edits, linked, entry.info)
+            edits = follow(self.current.edits, entry.edits, linked)
             if edits != entry.edits:
                 self.evaluate(entry, edits)
                 self.paint_row(entry)

@@ -292,6 +292,7 @@ class MainWindow(QMainWindow):
         self.calibration.spacing_changed.connect(
             lambda spacing: self.editor.set_spacing(spacing, self.calibration.candidate))
         self.calibration.spacing_changed.connect(self.show_profile)
+        self.calibration.size_committed.connect(self.workspace.commit_size)
         self.editor.length.textChanged.connect(self.show_length)
         self.calibration.next_button.clicked.connect(self.edit_bar)
         self.editor.calibrate.clicked.connect(self.edit_calibration)

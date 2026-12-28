@@ -64,6 +64,16 @@ def test_replacing_a_pixel_size_is_flagged(window, three):
     assert three.entries[1].spacing == Spacing(0.5, 0.5) and three.entries[1].changed
 
 
+def test_size_replacement_uses_full_precision(window, three):
+    pick(three, 1)
+    window.calibration.x.setText("0.25")
+    pick(three, 0)
+    window.calibration.x.setText("0.25000001")
+    b, _ = plan(three, size=True)
+    assert b.caution and "0.25 → 0.25000001" in b.text
+    assert three.entries[1].spacing == Spacing(0.25, 0.25)
+
+
 def test_incompatible_sizes_are_kept_with_a_reason(window, tmp_path):
     files = [tmp_path / f"{n}.tif" for n in "abc"]
     write_tag(files[0], 0.5)
@@ -129,6 +139,26 @@ def test_ome_conflict_must_be_confirmed_on_that_image(window, tmp_path):
     assert window.calibration.pending
     window.calibration.override.click()
     assert window.editor.spacing == Spacing(0.5, 0.5)
+
+
+def test_apply_cannot_copy_pending_override(window, tmp_path):
+    source = tmp_path / "source.tif"
+    write_ome(source, 'PhysicalSizeX="0.5" PhysicalSizeY="0.5"')
+    w = window.workspace
+    assert w.open([source, plain(tmp_path / "target.tif", 512)])
+    a, b = w.entries
+    window.calibration.x.setText("0.25")
+    assert a.edits.pending
+    dialog = ApplyDialog(w, a, [b])
+    assert not dialog.size.isEnabled()
+    assert plan(w, size=True)[0].problem == "Already the same"
+    dialog.reject()
+    assert not b.changed and not b.patch
+    window.calibration.override.click()
+    dialog = ApplyDialog(w, a, [b])
+    dialog.size.click()
+    dialog.reject()
+    assert not b.changed and not b.patch
 
 
 def test_cancel_and_same_names(window, tmp_path):

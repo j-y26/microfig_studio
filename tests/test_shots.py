@@ -7,6 +7,7 @@ from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QMenu, QStyle, QStyleOptionViewItem
 
+from microfig_studio.calibration import Spacing
 from microfig_studio.image_io import inspect_image
 from microfig_studio.shots import group, member_name, shot_name, split
 from microfig_studio.ui.export import ExportDialog
@@ -149,6 +150,7 @@ def test_later_files_join_and_closing_dissolves(window, shot, tmp_path):
 def test_close_button_of_a_shot_closes_it(window, shot, qt, monkeypatch):
     w = shot
     window.calibration.x.setText("0.25")
+    window.calibration.x.editingFinished.emit()
     asked = []
     monkeypatch.setattr(Workspace, "ask_unexported", lambda self, c: (asked.append(len(c)), "discard")[1])
     w.rows.itemWidget(w.rows.topLevelItem(0), 1).click()
@@ -161,6 +163,7 @@ def test_close_button_of_a_shot_closes_it(window, shot, qt, monkeypatch):
 def test_equal_values_are_shared(window, shot):
     w = shot
     window.calibration.x.setText("0.25")
+    window.calibration.x.editingFinished.emit()
     window.editor.length.setText("5")
     a, b, c, other = w.entries
     assert [e.spacing and e.spacing.x for e in w.entries] == [0.25, 0.25, 0.25, None]
@@ -184,6 +187,8 @@ def test_values_set_apart_stay_apart(window, shot):
     w.select(a)
     for text in ("0", "0.", "0.2", "0.25"):
         window.calibration.x.setText(text)
+        assert not c.spacing
+    window.calibration.x.editingFinished.emit()
     for text in ("5", "50"):
         window.editor.length.setText(text)
     assert (b.spacing.x, b.edits.length) == (0.2, "5")
@@ -228,7 +233,7 @@ def test_each_image_confirms_its_own_ome_conflict(window, tmp_path):
     a, b = w.entries
     assert a.shot and a.shot is b.shot
     window.calibration.x.setText("0.9")
-    assert a.edits.pending and b.edits.pending and not b.patch
+    assert a.edits.pending and not b.edits.pending and not b.patch
     window.calibration.confirm_override()
     assert a.spacing and b.spacing is None and w.state(b) == "Confirm size"
     w.select(b)
@@ -237,7 +242,131 @@ def test_each_image_confirms_its_own_ome_conflict(window, tmp_path):
     assert a.edits.length == "5" and a.spacing and b.spacing
     w.select(a)
     window.calibration.x.setText("0.8")
+    assert b.spacing == Spacing(0.9, 0.9) and not b.edits.pending
+    window.calibration.confirm_override()
     assert b.edits.candidate.spacing.x == pytest.approx(0.8) and b.edits.pending
+
+
+def mixed_shot(window, folder):
+    """Only the OME channel can detect a conflicting manual override."""
+    a, b = folder / "shot_A.tif", folder / "shot_B.tif"
+    write_ome(a, 'PhysicalSizeX="0.5" PhysicalSizeY="0.5"')
+    plain(b, 512, 128, resolution=(20000, 20000), resolutionunit="CENTIMETER")
+    w = window.workspace
+    assert w.open([a, b]) and w.current.shot
+    window.editor.label.setChecked(False)
+    window.editor.length.setText("30")
+    return w
+
+
+@pytest.mark.parametrize("previous", [False, True])
+def test_pending_override_cannot_publish_pixels(window, tmp_path, previous):
+    w = mixed_shot(window, tmp_path)
+    a, b = w.entries
+    panel = window.calibration
+    if previous:
+        panel.use_detected.click()
+        assert b.spacing == Spacing(0.5, 0.5)
+        b.result = "Exported"
+        b.saved = b.edits
+    before = (b.edits, b.spacing, b.patch, b.result, b.changed)
+    panel.x.setText("0.25")
+    panel.x.editingFinished.emit()
+    assert a.edits.pending and not a.patch
+    assert (b.edits, b.spacing, b.patch, b.result, b.changed) == before
+    dialog = ExportDialog(w, [a, b])
+    assert [o.entry for o in dialog.ready()] == ([b] if previous else [])
+    if previous:
+        target = dialog.ready()[0].target
+        dialog.accept()
+        assert np.count_nonzero(tif.imread(target).any(axis=0)) == 60
+    else:
+        dialog.reject()
+    panel.override.click()  # Same text, new decision.
+    assert a.spacing == b.spacing == Spacing(0.25, 0.25)
+    assert b.edits.candidate.image is b.info
+    dialog = ExportDialog(w, [a, b])
+    assert len(dialog.ready()) == 2
+    dialog.rename("confirmed", b)
+    target = next(o.target for o in dialog.ready() if o.entry is b)
+    dialog.accept()
+    assert np.count_nonzero(tif.imread(target).any(axis=0)) == 120
+
+
+def test_manual_typing_and_clear_are_local(window, shot, qt):
+    panel = window.calibration
+    a, b, c, _ = shot.entries
+    window.calibration_tab.click()
+    panel.x.setFocus()
+    qt.processEvents()
+    QTest.keyClicks(panel.x, "0.2")
+    assert a.spacing and not b.spacing and not c.spacing
+    QTest.keyClicks(panel.x, "5")
+    QTest.keyClick(panel.x, Qt.Key_Return)
+    assert b.spacing == c.spacing == Spacing(0.25, 0.25)
+    panel.x.clear()
+    panel.x.editingFinished.emit()
+    assert not a.spacing and b.spacing == c.spacing == Spacing(0.25, 0.25)
+    panel.x.setText("0.25000001")
+    window.editor.length.setText("5")
+    assert b.spacing == Spacing(0.25, 0.25) and b.edits.length == "5"
+    panel.x.editingFinished.emit()
+    assert b.spacing == c.spacing == Spacing(0.25000001, 0.25000001)
+
+
+def test_pending_size_survives_switch_without_sharing(window, tmp_path):
+    w = mixed_shot(window, tmp_path)
+    a, b = w.entries
+    window.calibration.x.setText("0.25")
+    w.select(b)
+    assert not b.spacing and not b.edits.pending
+    w.select(a)
+    assert window.calibration.pending and not b.spacing
+    window.calibration.override.click()
+    assert b.spacing == Spacing(0.25, 0.25)
+
+
+def test_manual_group_conflict_and_reset_stay_local(window, tmp_path):
+    source = tmp_path / "scope.tif"
+    write_ome(source, 'PhysicalSizeX="0.5"')
+    w = window.workspace
+    assert w.open([source, plain(tmp_path / "unmarked.tif", 512)])
+    a, b = w.entries
+    w.join([a, b])
+    panel = window.calibration
+    panel.x.setText("0.25")
+    assert a.edits.pending and not b.spacing
+    w.reset([a])
+    assert not a.spacing and not b.spacing and not b.changed
+    panel.use_detected.click()
+    assert a.spacing == b.spacing == Spacing(0.5, None)
+    assert b.edits.candidate.source == "Shared calibration"
+    w.select(b)
+    assert window.editor.spacing == Spacing(0.5, None)
+    assert panel.non_square.isChecked() and not panel.y.text()
+
+
+def test_separate_axes_commit_together(window, shot):
+    panel = window.calibration
+    a, b, *_ = shot.entries
+    panel.non_square.click()
+    panel.x.setText("0.3")
+    panel.x.editingFinished.emit()
+    assert not a.spacing and not b.spacing
+    panel.y.setText("0.4")
+    assert not b.spacing
+    panel.y.editingFinished.emit()
+    assert b.spacing == Spacing(0.3, 0.4)
+    panel.non_square.click()
+    assert b.spacing == Spacing(0.3, 0.3)
+
+
+def test_late_channel_does_not_inherit_unfinished_edit(window, tmp_path):
+    w = window.workspace
+    assert w.open([plain(tmp_path / "field_red.tif")])
+    window.calibration.x.setText("0.2")
+    assert w.open([plain(tmp_path / "field_blue.tif")])
+    assert w.current.shot and not w.current.spacing and not w.current.patch
 
 
 def test_reset_and_apply_do_not_leak(window, shot):
@@ -263,6 +392,7 @@ def test_group_and_ungroup(window, shot, monkeypatch, qt):
     w = shot
     a, b, c, other = w.entries
     window.calibration.x.setText("0.25")
+    window.calibration.x.editingFinished.emit()
     qt.processEvents()
     assert ("Take out of group", True) in menu_texts(w, monkeypatch)
     w.take_out([a, b, c])
@@ -310,6 +440,7 @@ def test_nested_status_and_mark_fit(window, shot, qt):
 def test_later_channel_takes_the_pixel_size_of_its_shot(window, shot, tmp_path):
     w, folder = shot, tmp_path / "in"
     window.calibration.x.setText("0.25")
+    window.calibration.x.editingFinished.emit()
     window.editor.length.setText("5")
     late = [plain(folder / f"20X_{n}.tif") for n in ("AF700", "Cy5")]
     assert w.open(late)
@@ -318,6 +449,7 @@ def test_later_channel_takes_the_pixel_size_of_its_shot(window, shot, tmp_path):
     assert window.calibration.x.text() == "0.25"
     # From now on they share it like the others.
     window.calibration.x.setText("0.5")
+    window.calibration.x.editingFinished.emit()
     assert all(e.spacing.x == 0.5 for e in w.members(new[0].shot))
     # A file from elsewhere, or a shot whose images disagree, gives no answer.
     assert w.open([plain(folder / "unrelated.tif")]) and w.current.spacing is None

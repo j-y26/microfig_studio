@@ -4,7 +4,7 @@ import re
 from dataclasses import fields, replace
 from os.path import commonprefix
 
-from .calibration import convert_length
+from .calibration import Candidate
 from .matching import differences, fingerprint
 from .rendering import LENGTHS, Style
 
@@ -56,16 +56,9 @@ def member_name(stem, name):
 
 # Edits are compared and copied in parts, so a member can differ in one and still share the others.
 
-def size_key(edits):
-    """The entered pixel size in µm, whatever unit or text it was typed with. None if empty."""
-    def value(text):
-        try:
-            return float(f"{convert_length(float(text), edits.pixel_unit.removesuffix('/px')):.6g}")
-        except ValueError:
-            return text
-    if not (edits.x or edits.y):
-        return None
-    return edits.profile, value(edits.x), value(edits.y) if edits.split else ""
+def size_key(entry):
+    """Compare full-precision measurements. Display text can be a pending proposal."""
+    return (entry.edits.profile, entry.spacing) if entry.spacing and not entry.edits.pending else None
 
 
 def length_key(edits):
@@ -74,29 +67,37 @@ def length_key(edits):
 
 def copy_size(source, target, info):
     """Give the target the source's pixel size. The target's own file may still ask for confirmation."""
-    candidate = replace(source.candidate, image=info) if source.candidate else None
-    if candidate and not source.profile:
-        # A measurement copied from another image is not local OME evidence.
-        candidate = replace(candidate, source="Shared calibration")
-    return replace(target, profile=source.profile, candidate=candidate, pending=True,
-                   x=source.x, y=source.y, split=source.split, pixel_unit=source.pixel_unit)
+    if size_key(source) is None:
+        return target
+    edits = source.edits
+    # A manual measurement may have no candidate. Never transfer the source's
+    # confirmation or describe another image's measurement as local OME evidence.
+    candidate = (replace(edits.candidate, image=info, spacing=source.spacing) if edits.profile
+                 else Candidate(info, source.spacing, "Shared calibration"))
+    return replace(target, profile=edits.profile, candidate=candidate, pending=True,
+                   pixel_unit=edits.pixel_unit)
 
 
-def links(source, target, source_info, target_info):
+def links(source, target):
     """Name what two images have in common now, and so keep in common."""
-    a, b = source.style, target.style
+    a, b = source.edits.style, target.edits.style
     found = {n for n in _PLAIN + LENGTHS if getattr(a, n) == getattr(b, n)}
     if a.sizing == b.sizing and found.issuperset(LENGTHS):
         found.add("sizing")
-    if length_key(source) == length_key(target):
+    if length_key(source.edits) == length_key(target.edits):
         found.add("length")
-    if size_key(source) == size_key(target) and not differences(source_info, target_info):
+    # Reopening a draft must not link it to a sibling just because the text
+    # happens to match. Leave a sibling's own unfinished decision alone.
+    if (source.committed_size == target.committed_size and not target.edits.pending
+            and size_key(target) == target.committed_size
+            and (target.spacing or not (target.edits.x or target.edits.y))
+            and not differences(source.info, target.info)):
         found.add("size")
     return frozenset(found)
 
 
-def follow(source, target, linked, info):
-    """Return the target's settings after the source changed. Unlinked parts keep their values."""
+def follow(source, target, linked):
+    """Follow live appearance and length edits independently of calibration."""
     a, b = source.style, target.style
     names = [n for n in _PLAIN if n in linked]
     # The numbers only mean something in one unit, so they change unit together or not at all.
@@ -107,6 +108,4 @@ def follow(source, target, linked, info):
     target = replace(target, style=replace(b, **{n: getattr(a, n) for n in names}))
     if "length" in linked and length_key(source) != length_key(target):
         target = replace(target, length=source.length, unit=source.unit)
-    if "size" in linked and size_key(source) != size_key(target):
-        target = copy_size(source, target, info)
     return target
