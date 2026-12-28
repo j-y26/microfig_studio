@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QMessageBox
 from microfig_studio.calibration import Spacing
 from microfig_studio.ui.apply import ApplyDialog
 from microfig_studio.ui.workspace import Workspace
+from test_image_io import change_table
 from test_matching import saved, write_tag
 from test_metadata import write_ome
 
@@ -94,6 +95,19 @@ def test_bad_file_keeps_open_images(window, series, tmp_path, monkeypatch):
     assert window.workspace.open([bad, series[1]])
     assert [e.info.path for e in window.workspace.entries] == series[:2]
     assert window.workspace.active == 1
+
+
+def test_missing_strips_do_not_enter_batch(window, series, tmp_path, monkeypatch):
+    warned = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warned.append(args[-1]))
+    bad = tmp_path / "incomplete.tif"
+    tif.imwrite(bad, np.arange(1, 4097, dtype="u2").reshape(64, 64), compression="lzw",
+                rowsperstrip=16, metadata=None, byteorder="<")
+    for name in ("StripOffsets", "StripByteCounts"):
+        change_table(bad, name, count=3)
+    assert window.workspace.open([series[0], bad, series[1]])
+    assert [e.info.path for e in window.workspace.entries] == series[:2]
+    assert bad.name in warned[0]
 
 
 def test_list_visibility(window, series):

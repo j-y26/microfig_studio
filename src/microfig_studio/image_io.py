@@ -61,6 +61,92 @@ def _flat_ome_rgb(tiff: tif.TiffFile, page: tif.TiffPage) -> bool:
             and all(plane.get(key) == "0" for plane in planes for key in ("TheZ", "TheT", "TheC")))
 
 
+def _segment_grid(page: tif.TiffPage):
+    """Yield top, left and stored dimensions in TIFF directory order."""
+    height = page.tilelength if page.is_tiled else page.rowsperstrip
+    width = page.tilewidth if page.is_tiled else page.imagewidth
+    for y in range(0, page.imagelength, height):
+        # Edge tiles are stored padded. The final strip stores only the remaining rows.
+        rows = height if page.is_tiled else min(height, page.imagelength - y)
+        for x in range(0, page.imagewidth, width):
+            yield y, x, rows, width
+
+
+def _segment_error(page: tif.TiffPage, size: int) -> str | None:
+    """Check the original directory before trusting tifffile's normalized tables."""
+    tags = page.tags
+    tiled = page.is_tiled
+    height = page.tilelength if tiled else page.rowsperstrip
+    width = page.tilewidth if tiled else page.imagewidth
+    if min(height, width, page.imagelength, page.imagewidth) <= 0 or page.tiledepth != 1:
+        return "Invalid TIFF strip or tile dimensions."
+    if any(code in tags for code in ((273, 279) if tiled else (322, 323, 324, 325))):
+        return "Mixed strip and tile layouts are unsupported."
+    # Some Leica files repeat RowsPerStrip. All copies must agree.
+    for name in ("ImageWidth", "ImageLength", "RowsPerStrip", "TileWidth", "TileLength"):
+        entries = tags.getall(name, ())
+        if any(tag.count != 1 or tag.value != entries[0].value for tag in entries):
+            return f"Invalid or conflicting {name} values."
+
+    expected = ((page.imagelength + height - 1) // height) * ((page.imagewidth + width - 1) // width)
+    kind = "Tile" if tiled else "Strip"
+    # A decoder may synthesize missing byte counts or trim excess table entries.
+    for suffix, values in (("Offsets", page.dataoffsets), ("ByteCounts", page.databytecounts)):
+        name = kind + suffix
+        entries = tags.getall(name, ())
+        if (len(entries) != 1 or entries[0].count != expected or len(values) != expected
+                or entries[0].value != values):
+            return f"Invalid {name} table. Expected {expected} entries."
+
+    # Pixel offsets must not point into the header, directory, or tag payloads.
+    # The first directory can legally follow the pixels, so check actual ranges.
+    fmt = page.parent.tiff
+    directory_end = page.offset + fmt.tagnosize + len(tags) * fmt.tagsize + fmt.offsetsize
+    ranges = [(0, 16 if page.parent.is_bigtiff else 8, False), (page.offset, directory_end, False)]
+    for tag in tags:
+        if tag.valuebytecount > fmt.offsetsize:
+            ranges.append((tag.valueoffset, tag.valueoffset + tag.valuebytecount, False))
+    stride = page.samplesperpixel * page.dtype.itemsize
+    for (_, _, rows, columns), offset, count in zip(
+            _segment_grid(page), page.dataoffsets, page.databytecounts, strict=True):
+        if offset <= 0 or count <= 0 or offset + count > size:
+            return "Missing or truncated TIFF image data."
+        if page.compression == 1 and count != rows * columns * stride:
+            return f"Incorrect uncompressed {kind.lower()} length."
+        ranges.append((offset, offset + count, True))
+    # Physical storage order may differ from image order. Shared ranges are
+    # ambiguous for this reader even when intentional in the source file.
+    ranges.sort()
+    end = pixel_end = 0
+    for start, stop, is_pixel in ranges:
+        # Metadata can share storage with other metadata, never with pixels.
+        if start < pixel_end or (is_pixel and start < end):
+            return "Overlapping or reused TIFF image ranges are unsupported."
+        if is_pixel:
+            pixel_end = stop
+        end = max(end, stop)
+    return None
+
+
+def _decode(page: tif.TiffPage) -> np.ndarray:
+    """Check every block before copying it, so gaps cannot become black pixels."""
+    samples = page.samplesperpixel
+    pixels = np.empty((page.imagelength, page.imagewidth, samples), dtype=page.dtype)
+    # Disable automatic padding so an incomplete edge tile stays detectable.
+    blocks = page.segments(_fullsize=False)
+    for (y, x, rows, width), (block, position, shape) in zip(_segment_grid(page), blocks, strict=True):
+        if (block is None or position != (0, 0, y, x, 0) or shape != (1, rows, width, samples)
+                or block.shape != shape or block.dtype != page.dtype):
+            raise ImageError("Incomplete or inconsistent decoded TIFF segment.")
+        target = pixels[y:y + rows, x:x + width]
+        target[:] = block[0, :target.shape[0], :target.shape[1]]
+    pixels.flags.writeable = False
+    result = pixels[:, :, 0] if samples == 1 else pixels
+    if result.shape != page.shape or result.dtype != page.dtype or page.axes != ("YX" if samples == 1 else "YXS"):
+        raise ImageError("Decoded TIFF dimensions or sample format do not match the header.")
+    return result
+
+
 def _layout_error(tiff: tif.TiffFile, page: tif.TiffPage) -> str | None:
     """Require an unambiguous flat layout before decoding any samples."""
     if len(tiff.pages) != 1 or page.subifds:
@@ -82,6 +168,9 @@ def _layout_error(tiff: tif.TiffFile, page: tif.TiffPage) -> str | None:
         return "Expected MINISBLACK grayscale or interleaved RGB without alpha."
     if tiff.is_imagej:
         return "ImageJ metadata requires separate validation. Use a flat TIFF."
+    reason = _segment_error(page, tiff.filehandle.size)
+    if reason:
+        return reason
     if tiff.is_ome:
         # Avoid series reconstruction, which may interpret the RGB samples as
         # three planes or follow references to other files.
@@ -135,13 +224,7 @@ def _read(path: Path, *, decode: bool) -> ImageInfo | Image:
             if info.unsupported_reason:
                 raise ImageError(info.unsupported_reason)
             page = tiff.pages[0]
-            # Missing strips may otherwise be interpreted as valid black pixels.
-            size = tiff.filehandle.size
-            for offset, count in zip(page.dataoffsets, page.databytecounts, strict=True):
-                if offset <= 0 or count <= 0 or offset + count > size:
-                    raise ImageError(f"{path.name} has missing or truncated image data.")
-            pixels = page.asarray()
-            pixels.flags.writeable = False
+            pixels = _decode(page)
             return Image(info, pixels, page.tags.valueof(34675))
     except (ImageError, FileNotFoundError, PermissionError):
         raise

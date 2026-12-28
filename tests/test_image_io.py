@@ -2,6 +2,7 @@
 
 from hashlib import sha256
 
+import imagecodecs
 import numpy as np
 import pytest
 import tifffile as tif
@@ -56,7 +57,159 @@ def test_header_only(paths, gradient, monkeypatch):
     source, _ = paths
     tif.imwrite(source, gradient)
     monkeypatch.setattr(tif.TiffPage, "asarray", lambda *_: pytest.fail("Decoded during inspection"))
+    monkeypatch.setattr(tif.TiffPage, "segments", lambda *_args, **_kw: pytest.fail("Decoded during inspection"))
     assert inspect_image(source).supported
+
+
+def change_table(path, name, *, count=None, first=None):
+    """Patch a classic little-endian synthetic TIFF without rewriting its pixels."""
+    with tif.TiffFile(path) as tiff:
+        tag = tiff.pages[0].tags[name]
+        assert not tiff.is_bigtiff and tiff.byteorder == "<"
+        size = tag.valuebytecount // tag.count
+    with path.open("r+b") as stream:
+        if count is not None:
+            # Each classic IFD entry starts with a two-byte code and two-byte type.
+            stream.seek(tag.offset + 4)
+            stream.write(count.to_bytes(4, "little"))
+        if first is not None:
+            stream.seek(tag.valueoffset)
+            stream.write(first.to_bytes(size, "little"))
+
+
+@pytest.mark.parametrize("tag", ["RowsPerStrip", "TileWidth", "TileLength", "StripByteCounts"])
+def test_invalid_segment_geometry(paths, tag):
+    source, _ = paths
+    layout = {"tile": (16, 16)} if tag.startswith("Tile") else {}
+    tif.imwrite(source, np.ones((32, 32), "u1"), metadata=None, byteorder="<", **layout)
+    if tag == "StripByteCounts":
+        # Hide the tag. tifffile can infer the byte count for an uncompressed strip.
+        with tif.TiffFile(source) as tiff:
+            offset = tiff.pages[0].tags[tag].offset
+        with source.open("r+b") as stream:
+            stream.seek(offset)
+            stream.write((65000).to_bytes(2, "little"))
+    else:
+        change_table(source, tag, first=0)
+    assert not inspect_image(source).supported
+    with pytest.raises(ImageError):
+        load_image(source)
+
+
+@pytest.mark.parametrize("duplicate", [5, 6])
+def test_repeated_rows_per_strip(paths, duplicate):
+    """Leica exports can repeat the same RowsPerStrip value."""
+    source, _ = paths
+    pixels = np.arange(31 * 32 * 3, dtype="u1").reshape(31, 32, 3)
+    tif.imwrite(source, pixels, photometric="rgb", compression="lzw", rowsperstrip=5, byteorder="<",
+                metadata=None, extratags=[(65000, "I", 1, duplicate, False)])
+    # Repurpose a private tag because the writer filters duplicate standard tags.
+    with tif.TiffFile(source) as tiff:
+        offset = tiff.pages[0].tags[65000].offset
+    with source.open("r+b") as stream:
+        stream.seek(offset)
+        stream.write((278).to_bytes(2, "little"))
+    if duplicate == 5:
+        np.testing.assert_array_equal(load_image(source).pixels, pixels, strict=True)
+    else:
+        assert not inspect_image(source).supported
+        with pytest.raises(ImageError):
+            load_image(source)
+
+
+@pytest.mark.parametrize("compression", [None, "lzw", "deflate"])
+@pytest.mark.parametrize("tiled", [False, True])
+@pytest.mark.parametrize("offsets,counts", [(3, 3), (3, 4), (4, 3), (5, 5), (4, 5), (5, 4)])
+def test_wrong_table_lengths(paths, compression, tiled, offsets, counts):
+    source, output = paths
+    pixels = np.arange(1, 4097, dtype="u2").reshape(64, 64)
+    layout = {"tile": (32, 32)} if tiled else {"rowsperstrip": 16}
+    tif.imwrite(source, pixels, compression=compression, metadata=None, byteorder="<", **layout)
+    kind = "Tile" if tiled else "Strip"
+    change_table(source, kind + "Offsets", count=offsets)
+    change_table(source, kind + "ByteCounts", count=counts)
+    info = inspect_image(source)
+    assert not info.supported and info.acquisition is None
+    with pytest.raises(ImageError):
+        save_tiff(load_image(source), output)
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("tiled", [False, True])
+@pytest.mark.parametrize("damage", ["zero", "outside", "repeat", "overlap", "short", "long", "empty",
+                                    "header", "directory", "table"])
+def test_invalid_segment_ranges(paths, tiled, damage):
+    source, _ = paths
+    layout = {"tile": (16, 16)} if tiled else {"rowsperstrip": 8}
+    tif.imwrite(source, np.ones((32, 32), "u1"), metadata=None, byteorder="<", **layout)
+    kind = "Tile" if tiled else "Strip"
+    with tif.TiffFile(source) as tiff:
+        page = tiff.pages[0]
+        second = page.dataoffsets[1]
+        offsets = {"zero": 0, "outside": source.stat().st_size, "repeat": second, "overlap": second - 1,
+                   "header": 1, "directory": page.offset, "table": page.tags[kind + "Offsets"].valueoffset}
+    if damage in offsets:
+        change_table(source, kind + "Offsets", first=offsets[damage])
+    else:
+        change_table(source, kind + "ByteCounts", first={"short": 255, "long": 257, "empty": 0}[damage])
+    assert not inspect_image(source).supported
+    with pytest.raises(ImageError):
+        load_image(source)
+
+
+@pytest.mark.parametrize("compression", [None, "lzw", "deflate"])
+@pytest.mark.parametrize("tiled", [False, True])
+@pytest.mark.parametrize("rgb", [False, True])
+def test_complete_edges(paths, gradient, compression, tiled, rgb):
+    """The 17 × 31 ramp leaves a single final row and a partial right tile."""
+    source, _ = paths
+    layout = {"tile": (16, 16)} if tiled else {"rowsperstrip": 8}
+    pixels = np.stack([gradient, gradient[::-1], gradient[:, ::-1]], axis=-1) if rgb else gradient
+    tif.imwrite(source, pixels, metadata=None, compression=compression, byteorder=">", bigtiff=True,
+                photometric="rgb" if rgb else "minisblack", **layout)
+    assert inspect_image(source).supported
+    np.testing.assert_array_equal(load_image(source).pixels, pixels, strict=True)
+
+
+@pytest.mark.parametrize("compression", ["lzw", "deflate"])
+def test_short_compressed_edge_tile(paths, compression):
+    """A complete compression stream may still lack the required TIFF tile padding."""
+    source, _ = paths
+    encode = imagecodecs.lzw_encode if compression == "lzw" else imagecodecs.deflate_encode
+    blocks = [encode(bytes(16 * 16))] * 3 + [encode(bytes(15 * 15))]
+    tif.imwrite(source, iter(blocks), dtype="u1", shape=(31, 31), tile=(16, 16),
+                compression=compression, metadata=None)
+    assert inspect_image(source).supported
+    with pytest.raises(ImageError, match="segment"):
+        load_image(source)
+
+
+@pytest.mark.parametrize("damage", ["missing", "empty", "position", "shape", "dtype"])
+def test_incomplete_decode(paths, monkeypatch, damage):
+    """Even a valid directory cannot guarantee the decoder returned all samples."""
+    source, _ = paths
+    tif.imwrite(source, np.ones((31, 31), "u2"), tile=(16, 16), metadata=None)
+    segments = tif.TiffPage.segments
+
+    def broken(page, **kwargs):
+        for index, (block, position, shape) in enumerate(segments(page, **kwargs)):
+            if index == 3:
+                if damage == "missing":
+                    return
+                if damage == "empty":
+                    block = None
+                if damage == "position":
+                    position = (0, 0, 0, 0, 0)
+                if damage == "shape":
+                    block = block[:, :10]
+                if damage == "dtype":
+                    block = block.astype("u1")
+            yield block, position, shape
+
+    monkeypatch.setattr(tif.TiffPage, "segments", broken)
+    assert inspect_image(source).supported
+    with pytest.raises(ImageError):
+        load_image(source)
 
 
 @pytest.mark.parametrize("shape,dtype,options,reason", [

@@ -425,7 +425,12 @@ tiff, png = export(image, annotation, "exports/sample_scaled_50um.tif", overlay=
 | Multipage, pyramids, separate channels, alpha, MINISWHITE, palette, signed or floating point, rotated or mirrored, other OME layouts and ImageJ | Unsupported |
 | Other compression schemes or predictors | Unsupported |
 | Phase-contrast RGB TIFF, 1600 × 1200, Deflate, no resolution tags | Three real exports opened and round-tripped. Specimen spacing unknown. |
-| Other microscope exports, very large files and tiled inputs | Untested |
+| Strips and fully padded tiles, including partial image edges | Synthetic pixel comparisons passed |
+| Other microscope exports and very large files | Untested |
+
+Header inspection checks the strip or tile tables against the image dimensions.
+Missing, extra, overlapping or reused pixel ranges are unsupported. Opening the
+image also checks that each block decodes at its expected position, size and depth.
 
 For supported Nikon files, MicroFig checks the OME dimensions and channel
 mapping, then decodes the single RGB TIFF page directly. Stacks and linked
