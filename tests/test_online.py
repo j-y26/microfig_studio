@@ -8,8 +8,11 @@ from pathlib import Path
 from threading import Thread
 from time import monotonic
 
+import numpy as np
 import pytest
+import tifffile
 from PySide6.QtCore import Qt
+from PySide6.QtNetwork import QNetworkAccessManager
 from PySide6.QtWidgets import QDialog
 from test_manager import full, record  # noqa: F401
 
@@ -17,8 +20,9 @@ from microfig_studio import online
 from microfig_studio.online import INDEX, Source, build_index, parse_index
 from microfig_studio.profiles import Preset, Settings, encode
 from microfig_studio.rendering import Style
-from microfig_studio.ui import library as module
+from microfig_studio.ui.export import ExportDialog
 from microfig_studio.ui.library import ImportDialog, LibraryDialog, OnlineDialog
+from microfig_studio.ui.main_window import MainWindow
 
 
 def checked(name, collection="North", **more):
@@ -106,12 +110,49 @@ def test_choose_and_download(window, qt, published):
         assert not {"Cookie", "Referer", "Authorization"} & headers.keys()
 
 
-def test_nothing_is_requested_before_the_click(window, monkeypatch, published):
-    monkeypatch.setattr(online, "BASE", published.base)
-    browser = LibraryDialog(window, True)
-    assert not browser.empty_online.isHidden()
-    assert LibraryDialog(window, False).empty_online.isHidden()  # Presets are not published alone
-    assert not published.requests
+def test_offline_workflow(qt, tmp_path, monkeypatch):
+    """Intercept the actual Qt call before constructing the window, through close."""
+    requests = []
+
+    def block_get(manager, request, *args):
+        requests.append(request.url().toString())
+        raise AssertionError("Unexpected network request")
+
+    monkeypatch.setattr(QNetworkAccessManager, "get", block_get)
+    window = MainWindow(tmp_path / "settings.json")
+    try:
+        window.show()
+        qt.processEvents()
+        browser = LibraryDialog(window, True)
+        menu = {item.text(): item for item in browser.library.menu_below.actions()}
+        assert browser.empty_import.isEnabled() and menu["Import…"].isEnabled()
+        assert not browser.empty_online.isEnabled()
+        assert not menu["Get profiles online…"].isEnabled()
+        browser.empty_online.click()
+        menu["Get profiles online…"].trigger()
+        assert LibraryDialog(window, False).empty_online.isHidden()
+
+        path = tmp_path / "field.tif"
+        tifffile.imwrite(path, np.zeros((128, 256), dtype="u1"), metadata=None)
+        assert window.workspace.open([path])
+        window.calibration.x.setText("0.25")
+        window.editor.length.setText("5")
+        window.editor.label.setChecked(False)
+        ExportDialog(window.workspace).accept()
+        assert (tmp_path / "field_scaled_5um.tif").is_file()
+    finally:
+        window.close()
+        window.deleteLater()
+        qt.processEvents()
+    assert requests == []
+
+
+def test_download_requires_explicit_source(window, monkeypatch):
+    monkeypatch.setattr(QNetworkAccessManager, "get", lambda *_: pytest.fail("Unexpected request"))
+    with pytest.raises(TypeError):
+        Source()
+    with pytest.raises(TypeError):
+        OnlineDialog(window, window.settings)
 
 
 def test_updates_go_through_the_import_preview(window, qt, published, monkeypatch):
@@ -120,22 +161,18 @@ def test_updates_go_through_the_import_preview(window, qt, published, monkeypatc
     seen = []
 
     def online_exec(dialog):
+        wait(qt, lambda: "Looking" not in dialog.note.text())
+        assert dialog.collections["north.json"].text(3) == "In your library"
         tick(dialog, "north.json")
         dialog.go.click()
         wait(qt, lambda: dialog.result() == QDialog.Accepted)
         return True
 
-    def ready(parent, settings):
-        dialog = opened(qt, window, published)
-        assert dialog.collections["north.json"].text(3) == "In your library"
-        monkeypatch.setattr(dialog, "exec", lambda: online_exec(dialog))
-        return dialog
-
-    monkeypatch.setattr(module, "OnlineDialog", ready)
+    monkeypatch.setattr(OnlineDialog, "exec", online_exec)
     monkeypatch.setattr(ImportDialog, "exec", lambda self: seen.append(
         {c.item.name: c.status for c in self.settings.compare(self.other)}) or False)
     browser = LibraryDialog(window, True)
-    browser.import_online()
+    browser.import_online(Source(published.base))
     assert seen == [{"Low": "different", "Mid": "new"}]
     assert window.settings.profiles == (mine,)  # Cancelled in the preview
 

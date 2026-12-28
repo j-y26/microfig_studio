@@ -1,7 +1,6 @@
 # MicroFig Studio
 
-A desktop viewer for microscopy TIFFs. It works offline and connects to the internet only when
-you choose **Get profiles online…**. Open any number of images, enter
+A desktop viewer for microscopy TIFFs. It works offline. Open any number of images, enter
 verified spatial calibration, preview a horizontal scale bar and export
 native-depth TIFFs, with the bar alone as a transparent PNG if you want it.
 
@@ -290,16 +289,11 @@ and **Presets…** open the same window.
 Files from earlier versions still open. Their facilities become collections, archived records
 return to the list, and a profile label is added to the end of the default name. Earlier versions cannot read a library saved by this one.
 
-### Get profiles online
+### Shared profiles
 
-**Library → Get profiles online…** lists the collections published in this repository's
-[profiles](profiles) folder. Tick the ones you need and review them in the import preview. Open it
-again later to see updates, which appear as different from yours and never replace anything
-without your choice.
-
-The app connects only when you choose this, only to GitHub, and sends no information about you,
-your images or your library. As with any download, GitHub sees the computer's internet address.
-Check a published pixel size against your own microscope before relying on it.
+**Get profiles online…** is temporarily disabled pending a review of the Qt network runtime.
+Use **Library → Import…** to preview a local collection file and choose what to add or
+update. Check each pixel size against your own microscope before relying on it.
 
 To publish a collection:
 

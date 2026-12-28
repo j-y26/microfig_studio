@@ -709,7 +709,7 @@ class ImportDialog(QDialog):
 class OnlineDialog(QDialog):
     """List the published collections and download the chosen ones for the import preview."""
 
-    def __init__(self, parent, settings, source=None):
+    def __init__(self, parent, settings, source: Source):
         super().__init__(parent)
         self.known = {p.collection.casefold() for p in settings.profiles}
         self.library = None  # Downloaded records, once complete
@@ -745,7 +745,7 @@ class OnlineDialog(QDialog):
         buttons.accepted.connect(self.download)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
-        self.source = source or Source(parent=self)
+        self.source = source
         self.source.received.connect(self.receive)
         self.source.failed.connect(self.fail)
         self.finished.connect(lambda _: self.source.stop())
@@ -918,7 +918,10 @@ class LibraryDialog(QDialog):
         self.empty_text.setWordWrap(True)
         blank.addWidget(self.empty_text)
         self.empty_import = action("Import…", self.import_file)
-        self.empty_online = action("Get profiles online…", self.import_online)
+        # Keep both entry points disconnected pending review of the Qt network runtime.
+        self.empty_online = QPushButton("Get profiles online…", objectName="action")
+        self.empty_online.setEnabled(False)
+        self.empty_online.setToolTip("Online downloads are paused. Import a local profile file instead.")
         for button in (self.empty_import, self.empty_online):
             blank.addWidget(button, 0, Qt.AlignCenter)
         blank.addStretch()
@@ -981,7 +984,7 @@ class LibraryDialog(QDialog):
 
     def fill_menu(self, menu):
         menu.addAction("Import…").triggered.connect(self.import_file)
-        menu.addAction("Get profiles online…").triggered.connect(self.import_online)
+        menu.addAction("Get profiles online…").setEnabled(False)
         menu.addSeparator()
         self.export_one = menu.addAction("Export selected…")
         self.export_one.triggered.connect(lambda: self.export_file(self.selected()))
@@ -1479,9 +1482,9 @@ class LibraryDialog(QDialog):
             return
         self.import_library(other, Path(path).name)
 
-    def import_online(self):
-        """Connect only now, and hand the download to the same preview as a file."""
-        dialog = OnlineDialog(self, self.window.settings)
+    def import_online(self, source: Source):
+        """Exercise the download and import preview with an explicit loopback test source."""
+        dialog = OnlineDialog(self, self.window.settings, source)
         if dialog.exec():
             self.import_library(dialog.library, "MicroFig online")
 

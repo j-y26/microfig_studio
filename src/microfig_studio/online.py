@@ -1,4 +1,4 @@
-"""Collections published in the project's repository. Nothing is requested until the user asks."""
+"""Published collection validation and a downloader with no default server."""
 
 from dataclasses import asdict, dataclass
 import json
@@ -10,7 +10,6 @@ from PySide6.QtNetwork import QNetworkAccessManager, QNetworkProxyFactory, QNetw
 
 from .profiles import decode
 
-BASE = "https://raw.githubusercontent.com/j-y26/microfig_studio/master/profiles/"
 INDEX = "index.json"
 VERSION = 1
 LIMIT = 5_000_000  # Bytes. A collection with thousands of profiles is far smaller.
@@ -110,7 +109,7 @@ class Source(QObject):
     received = Signal(str, bytes)
     failed = Signal(str)
 
-    def __init__(self, base=BASE, parent=None):
+    def __init__(self, base, parent=None):
         super().__init__(parent)
         self.base = base
         self.replies = set()
