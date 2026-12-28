@@ -9,7 +9,7 @@ from typing import Literal
 
 import numpy as np
 from PySide6.QtGui import (
-    QColor, QFont, QFontDatabase, QFontInfo, QFontMetricsF, QGuiApplication, QImage, QPainter, QPainterPath,
+    QColor, QFont, QFontDatabase, QFontInfo, QFontMetricsF, QGuiApplication, QImage, QImageReader, QPainter, QPainterPath,
 )
 
 from .calibration import BarGeometry, Calibration
@@ -216,12 +216,22 @@ def _samples(canvas: QImage) -> np.ndarray:
     return np.frombuffer(canvas.bits(), np.uint8).reshape(canvas.height(), canvas.width(), 4)
 
 
+def check_overlay_size(info: ImageInfo) -> None:
+    """Check Qt's active PNG readback limit before publishing either file."""
+    # The transparent canvas is RGBA8888 regardless of source channels or depth.
+    # Qt reports MiB. Zero disables this check in the reader.
+    limit = QImageReader.allocationLimit()
+    if limit > 0 and info.width * info.height * 4 > limit * 2**20:
+        raise ImageError(f"PNG exceeds Qt’s {limit} MiB verification limit. Turn off the overlay to export TIFF.")
+
+
 def save_overlay(annotation: Annotation, path: str | Path, *, overwrite: bool = False, protected=()) -> Path:
     """Publish a native-size transparent PNG after checking every decoded sample."""
     target = Path(path).absolute()
     if target.suffix.lower() != ".png":
         raise ImageError("Choose a .png destination.")
     info = annotation.info
+    check_overlay_size(info)
     with verified_output(info, target, overwrite=overwrite, protected=protected) as temporary:
         canvas = QImage(info.width, info.height, QImage.Format_RGBA8888)
         if canvas.isNull():
@@ -247,6 +257,8 @@ def export(image: Image, annotation: Annotation, target: str | Path, *, compress
         raise ImageError("The calibration belongs to a different image.")
     target = Path(target)
     png = overlay_path(target)
+    if overlay:
+        check_overlay_size(image.info)
     if overlay and not overwrite and (png.exists() or png.is_symlink()):
         raise FileExistsError(png)
     options = dict(overwrite=overwrite, protected=protected)

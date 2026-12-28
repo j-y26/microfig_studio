@@ -2,6 +2,7 @@
 
 import os
 import re
+import sys
 from contextlib import contextmanager
 from fractions import Fraction
 from pathlib import Path
@@ -113,12 +114,23 @@ def _segment_error(page: tif.TiffPage, size: int) -> str | None:
         if tag.valuebytecount > fmt.offsetsize:
             ranges.append((tag.valueoffset, tag.valueoffset + tag.valuebytecount, False))
     stride = page.samplesperpixel * page.dtype.itemsize
+    # NumPy must address both the final array and a complete stored segment.
+    # An edge tile can be much larger than the visible image.
+    if max(page.imagelength * page.imagewidth, height * width) * stride > sys.maxsize:
+        return "TIFF pixel buffer exceeds the addressable size on this system."
+    # Conservative codec bounds, independent of typical microscope compression.
+    # TIFF LZW uses 9–12 bit codes with at most 4096 dictionary entries.
+    # A Deflate match emits at most 258 bytes and consumes at least one bit.
+    expansion = (1 << 12) if page.compression == tif.COMPRESSION.LZW else 8 * 258
     for (_, _, rows, columns), offset, count in zip(
             _segment_grid(page), page.dataoffsets, page.databytecounts, strict=True):
         if offset <= 0 or count <= 0 or offset + count > size:
             return "Missing or truncated TIFF image data."
-        if page.compression == 1 and count != rows * columns * stride:
+        decoded = rows * columns * stride
+        if page.compression == 1 and count != decoded:
             return f"Incorrect uncompressed {kind.lower()} length."
+        if page.compression != 1 and decoded > count * expansion:
+            return f"The compressed {kind.lower()} cannot contain the declared number of pixels."
         ranges.append((offset, offset + count, True))
     # Physical storage order may differ from image order. Shared ranges are
     # ambiguous for this reader even when intentional in the source file.

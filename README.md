@@ -171,7 +171,9 @@ One window covers one or many images. Nothing is written until you confirm it.
 - **TIFF** is LZW (default), ZIP or uncompressed. All three keep every pixel value. ZIP is usually the
   smallest, and LZW can make 16-bit images larger.
 - **Also save the scale bar alone** adds a transparent PNG named `…_overlay.png`.
-  It starts unticked every time.
+  It starts unticked every time. If a full-size PNG exceeds Qt’s image reading
+  limit, the export window flags that image before writing. Untick the option
+  to export its TIFF alone, or continue with the other ready images.
 - The note shows the bar length, the pixel size and where that size came from: a profile, the
   file, or **calibrated manually** when you typed it.
 - Images that are not ready are listed with the reason. Untick any you want to leave out.

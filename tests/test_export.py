@@ -231,6 +231,48 @@ def test_images_that_are_not_ready_say_why(window, ready, tmp_path):
     assert "a_scaled_5um.tif" in folder_files(tmp_path / "one")
 
 
+def test_overlay_preflight_only_blocks_oversized_rows(ready, monkeypatch):
+    from dataclasses import replace
+    from PySide6.QtGui import QImageReader
+
+    monkeypatch.setattr(QImageReader, "allocationLimit", lambda: 1)
+    large = ready.entries[0]
+    large.info = replace(large.info, width=512, height=513)
+    dialog = all_images(ready)
+    dialog.overlay.setChecked(True)
+    assert "1 MiB" in dialog.rows.topLevelItem(0).text(2)
+    assert [item.entry for item in dialog.ready()] == ready.entries[1:]
+    dialog.overlay.setChecked(False)
+    assert len(dialog.ready()) == 3
+
+
+def test_export_memory_failure_releases_pixels(ready, monkeypatch):
+    import weakref
+    from microfig_studio.ui import export as module
+
+    original, read = module.export, module.load_image
+    failed, released, reports = [], [], []
+
+    def fail_first(image, *args, **kwargs):
+        if not failed:
+            failed.append(weakref.ref(image.pixels))
+            raise MemoryError()
+        return original(image, *args, **kwargs)
+
+    def observe(path):
+        if failed:
+            released.append(failed[0]() is None)
+        return read(path)
+
+    monkeypatch.setattr(module, "export", fail_first)
+    monkeypatch.setattr(module, "load_image", observe)
+    monkeypatch.setattr(module, "report_dialog", lambda *args: reports.extend(args[-1]))
+    all_images(ready).accept()
+    assert [e.result for e in ready.entries] == ["Failed", "Exported", "Exported"]
+    assert released == [True, True]
+    assert "memory" in reports[0].lower()
+
+
 def test_failure_keeps_going_and_is_reported(ready, tmp_path, monkeypatch):
     reports = []
     monkeypatch.setattr("microfig_studio.ui.export.report_dialog", lambda *args: reports.append(args))

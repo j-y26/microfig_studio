@@ -119,6 +119,32 @@ def test_unknown_tag_keeps_good_rows(window, series, monkeypatch):
     assert "63099" in warnings[0]
 
 
+def test_batch_releases_thumbnails_before_display(window, series, monkeypatch):
+    import weakref
+    from microfig_studio.ui import workspace
+
+    observed, warnings = [], []
+    read, show = workspace.load_image, window.show_path
+
+    def load(path):
+        if path == series[1]:
+            raise MemoryError()
+        image = read(path)
+        observed.append(weakref.ref(image.pixels))
+        return image
+
+    def display(*args):
+        assert all(ref() is None for ref in observed)
+        return show(*args)
+
+    monkeypatch.setattr(workspace, "load_image", load)
+    monkeypatch.setattr(window, "show_path", display)
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args[-1]))
+    assert window.workspace.open(series)
+    assert [e.info.path for e in window.workspace.entries] == series[::2]
+    assert "memory" in warnings[0].lower()
+
+
 def test_list_visibility(window, series):
     w = window.workspace
     assert w.isVisible() and window.list_tool.isChecked()

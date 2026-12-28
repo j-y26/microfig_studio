@@ -270,6 +270,22 @@ def test_dropped_directory_entry(paths):
         load_image(source)
 
 
+@pytest.mark.parametrize("compression", ["lzw", "deflate"])
+@pytest.mark.parametrize("tiled", [False, True])
+def test_impossible_expansion_rejected_before_decode(paths, monkeypatch, compression, tiled):
+    source, _ = paths
+    layout = {"tile": (16, 16)} if tiled else {}
+    tif.imwrite(source, np.ones((16, 16), "u1"), byteorder="<", metadata=None,
+                compression=compression, **layout)
+    # The table still has one valid range. Its tiny payload cannot fill the
+    # declared strip or padded tile, even at the codec's maximum expansion.
+    change_table(source, "TileWidth" if tiled else "ImageWidth", first=32768)
+    monkeypatch.setattr("microfig_studio.image_io._decode", lambda *_: pytest.fail("Attempted allocation"))
+    assert not inspect_image(source).supported
+    with pytest.raises(ImageError, match="compressed"):
+        load_image(source)
+
+
 def test_damage(paths):
     source, _ = paths
     for header in (b"invalid header", b"II*", b"MM\x00*"):

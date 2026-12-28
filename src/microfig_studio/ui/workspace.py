@@ -224,7 +224,6 @@ class Workspace(QWidget):
             if progress.wasCanceled():
                 progress.close()
                 return False
-            image = None
             try:
                 if path.suffix.lower() not in (".tif", ".tiff"):
                     raise ValueError("Choose a .tif or .tiff image.")
@@ -236,10 +235,19 @@ class Workspace(QWidget):
                 entry.saved = entry.edits
                 limits = (0, 2 ** data_depth(image) - 1)
                 thumb = preview(image, limits).scaled(80, 80, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-                entry.icon = QIcon(QPixmap.fromImage(thumb))
+                if thumb.isNull():
+                    raise MemoryError("Insufficient memory for the thumbnail.")
+                pixmap = QPixmap.fromImage(thumb)
+                if pixmap.isNull():
+                    raise MemoryError("Insufficient memory for the thumbnail.")
+                entry.icon = QIcon(pixmap)
                 loaded.append(entry)
             except (ValueError, OSError, MemoryError) as exc:
                 errors.append(f"{path.name} — {str(exc) or 'Insufficient memory.'}")
+            finally:
+                # Only a single-file open reuses this decode for the viewer.
+                if len(new) > 1 or not loaded:
+                    image = None
         progress.close()
         if len(errors) > 5:
             report_dialog(self.owner, "Could not open some images", "Unreadable files", errors)
@@ -257,7 +265,7 @@ class Workspace(QWidget):
                 self.fill_size([e for e in loaded if e.shot is shot], [e for e in self.members(shot) if e not in loaded])
         self.arrange()
         # A single new image is already decoded. Never hold more than one.
-        done = self.select(loaded[0], image if len(new) == 1 else None)
+        done = self.select(loaded[0], image)
         self.owner.viewer.setFocus()
         return done
 

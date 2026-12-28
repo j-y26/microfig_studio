@@ -6,7 +6,7 @@ from hashlib import sha256
 import numpy as np
 import pytest
 import tifffile as tif
-from PySide6.QtGui import QImage
+from PySide6.QtGui import QImage, QImageReader
 
 from microfig_studio.calibration import Calibration, Candidate, Spacing
 from microfig_studio.image_io import ImageError, load_image
@@ -143,6 +143,32 @@ def test_invalid_style(paths, options):
     tif.imwrite(source, np.zeros((50, 150), dtype="u1"))
     with pytest.raises(ValueError):
         render(calibration(load_image(source)), 10, style=Style(**options))
+
+
+def test_overlay_limit_before_writing(paths, monkeypatch):
+    source, target = paths
+    # RGBA uses four bytes per pixel even for a grayscale source.
+    tif.imwrite(source, np.ones((513, 512), "u1"))
+    image = load_image(source)
+    patch = render(calibration(image), 2)
+    monkeypatch.setattr(QImageReader, "allocationLimit", lambda: 1)
+    with pytest.raises(ImageError, match="1 MiB"):
+        export(image, patch, target, overlay=True)
+    assert not target.exists()
+    with pytest.raises(ImageError, match="1 MiB"):
+        save_overlay(patch, target.with_suffix(".png"))
+    assert not list(target.parent.iterdir())
+    assert export(image, patch, target) == (target,)
+
+
+@pytest.mark.parametrize("limit,rows", [(1, 512), (0, 513)])
+def test_overlay_at_limit_or_unlimited(paths, monkeypatch, limit, rows):
+    source, target = paths
+    tif.imwrite(source, np.ones((rows, 512), "u1"))
+    image = load_image(source)
+    monkeypatch.setattr(QImageReader, "allocationLimit", lambda: limit)
+    patch = render(calibration(image), 2)
+    assert len(export(image, patch, target, overlay=True)) == 2
 
 
 def test_png_verification_failure(paths, gradient, monkeypatch):

@@ -681,7 +681,7 @@ class MainWindow(QMainWindow):
         try:
             frame = preview(self.image, (low, high))
         except (ValueError, MemoryError) as error:
-            QMessageBox.warning(self, "Cannot adjust preview", str(error))
+            QMessageBox.warning(self, "Cannot adjust preview", str(error) or "Insufficient memory.")
             return
         # Preserve zoom and pan while changing only the display lookup table.
         self.viewer.frame = frame

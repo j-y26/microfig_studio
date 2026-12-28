@@ -15,7 +15,7 @@ from ..calibration import convert_length
 from ..image_io import is_original, load_image
 from ..matching import fingerprint, lens
 from ..naming import TOKENS, Options, clean, output_name, unique
-from ..rendering import export, format_length, overlay_path
+from ..rendering import check_overlay_size, export, format_length, overlay_path
 from .theme import px
 
 FORMATS = [("Uncompressed", "none"), ("LZW", "lzw"), ("ZIP", "zip")]
@@ -63,6 +63,8 @@ def outputs(workspace, entries, options, folder, names):
             if entry.patch is None:
                 raise ValueError(workspace.state(entry))
             entry.check()
+            if options.overlay:
+                check_overlay_size(entry.info)
             if entry in names:
                 name = clean(names[entry])
             else:
@@ -110,13 +112,16 @@ class ExportJob(QThread):
                 entry.check()
                 paths = export(image, patch, output.target, compression=self.options.compression,
                                overlay=self.options.overlay, overwrite=output.overwrite, protected=self.protected)
-                del image
                 self.results[path] = (True, ", ".join(map(str, paths)))
             except FileExistsError as exc:
                 self.results[path] = (False, f"{exc} was created in the meantime. Export again to replace it.")
             except Exception as exc:
-                detail = str(exc) or type(exc).__name__
+                detail = "Insufficient memory to export this image." if isinstance(exc, MemoryError) else (
+                    str(exc) or type(exc).__name__)
                 self.results[path] = (False, "\n".join([detail, *getattr(exc, "__notes__", [])]))
+            finally:
+                # A failed export must release its full-size source before the next decode.
+                image = None
 
 
 class ExportDialog(QDialog):
