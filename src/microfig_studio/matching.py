@@ -165,7 +165,7 @@ def find(profiles, info: ImageInfo) -> Matches:
         same = all(getattr(old, key) == getattr(new, key) for key in _NAMES)
         # Comparing shared axes is enough to suggest a profile. Automatic
         # application also requires the same evidence on both sides.
-        if (same and old.sampling and new.sampling
+        if (same and not info.acquisition.ambiguous_setup and old.sampling and new.sampling
                 and (old.sampling.y is None) == (new.sampling.y is None)
                 and old.size == profile.reference_size == new.size):
             exact.append(profile)

@@ -192,6 +192,9 @@ and [OME 2016-06](https://www.openmicroscopy.org/Schemas/Documentation/Generated
 default omitted physical-size units to µm. Missing Y spacing stays unknown.
 An override differing by more than 1% of the larger known value on either
 axis requires confirmation. Inspect warnings about inconsistent lens metadata.
+If OME instrument, objective or detector links are ambiguous, MicroFig omits
+the uncertain fields and leaves profile selection to you. The **From a TIFF…**
+profile picker checks that the pixels decode before opening the profile form.
 
 Only verified instrument-specific mappings may supplement OME. No such
 mapping is enabled yet. Generic TIFF make/model can identify a camera alone.
@@ -202,8 +205,9 @@ fields of view, zoom factors or export histories.
 Run the optional local audit on a private folder after installation with
 `python examples/audit_metadata.py INPUT_FOLDER NEW_REPORT.csv`. Supply
 `--facility NAME` for a user-provided label. Store the CSV outside the input
-folder. It contains relative filenames and selected metadata. No profiles are
-created by the audit.
+folder. The audit reads headers only and records unreadable files in the
+review column. A leading apostrophe protects formula-like text in spreadsheets.
+The audit creates no profiles and does not verify pixel integrity.
 
 ## Reuse microscope profiles and appearance presets
 
@@ -422,7 +426,7 @@ tiff, png = export(image, annotation, "exports/sample_scaled_50um.tif", overlay=
 | Uncompressed, LZW and Deflate without prediction | Synthetic round trips passed |
 | One self-contained OME RGB plane matching the TIFF directory | Synthetic tests and four real exports at 2304 × 2304 passed (one 8-bit, three 16-bit) |
 | Leica Stellaris 8 RGB TIFF, 8-bit, LZW, 1024 × 1024 | Real exports opened and round-tripped |
-| Multipage, pyramids, separate channels, alpha, MINISWHITE, palette, signed or floating point, rotated or mirrored, other OME layouts and ImageJ | Unsupported |
+| Multipage, pyramids, separate channels, alpha, MINISWHITE, palette, signed or floating point, rotated or mirrored, other OME layouts, ImageJ and Micro-Manager datasets | Unsupported |
 | Other compression schemes or predictors | Unsupported |
 | Phase-contrast RGB TIFF, 1600 × 1200, Deflate, no resolution tags | Three real exports opened and round-tripped. Specimen spacing unknown. |
 | Strips and fully padded tiles, including partial image edges | Synthetic pixel comparisons passed |

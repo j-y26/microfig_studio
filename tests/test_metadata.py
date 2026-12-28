@@ -6,8 +6,99 @@ import tifffile as tif
 
 from microfig_studio.calibration import CalibrationProfile, Spacing
 from microfig_studio.image_io import inspect_image
+from microfig_studio.matching import find, fingerprint
 from microfig_studio.profiles import Settings, decode, encode
 from microfig_studio.ui.library import LibraryDialog, RecordDialog
+
+
+LINKED = """<OME><Instrument ID="i"><Microscope Model="Scope"/>
+<Objective ID="o" Model="Lens"/><Detector ID="d" Model="Camera"/></Instrument>
+<Image><InstrumentRef ID="i"/><ObjectiveSettings ID="o"/>
+<Pixels SizeX="16" SizeY="8" SizeZ="1" SizeT="1" SizeC="3" Type="uint8"
+PhysicalSizeX="400" PhysicalSizeXUnit="nm">
+<Channel><DetectorSettings ID="d" Binning="2x2"/></Channel><TiffData/>
+</Pixels></Image></OME>"""
+
+
+def write_description(path, xml):
+    tif.imwrite(path, np.ones((8, 16, 3), "u1"), photometric="rgb", description=xml, metadata=None)
+
+
+@pytest.mark.parametrize("old,new,field", [
+    ('<Image>', '<Instrument ID="i"/><Image>', "instrument"),
+    ('<InstrumentRef ID="i"/>', '<InstrumentRef/>', "instrument"),
+    ('<ObjectiveSettings ID="o"/>', '<ObjectiveSettings ID="x"/>', "objective"),
+    ('<ObjectiveSettings ID="o"/>', '<ObjectiveSettings ID="o"/>' * 2, "objective"),
+    ('<Image>', '<Instrument ID="other"><Objective ID="o"/></Instrument><Image>', "objective"),
+    ('<Detector ID="d"', '<Detector ID="d"/><Detector ID="d"', "device"),
+    ('<Channel>', '<Channel><DetectorSettings ID="d"/>', "device"),
+    ('<DetectorSettings ID="d"', '<DetectorSettings ID="absent"', "device"),
+])
+def test_ambiguous_ome_links(paths, old, new, field):
+    source, _ = paths
+    write_description(source, LINKED.replace(old, new))
+    info = inspect_image(source)
+    meta = info.acquisition
+    assert not getattr(meta, field) and meta.warning
+    assert meta.spacing == Spacing(0.4)
+    profile = CalibrationProfile("Setup", "Scope", Spacing(0.4, 0.4), "Test", (16, 8),
+                                 fingerprint=fingerprint(info))
+    assert not find([profile], info).exact
+    if field == "device":
+        assert not meta.binning
+
+
+def test_ome_is_parsed_once(paths, monkeypatch):
+    from xml.etree import ElementTree
+    original = ElementTree.fromstring
+    calls = []
+
+    def parse(*args, **kwargs):
+        calls.append(True)
+        return original(*args, **kwargs)
+
+    source, _ = paths
+    write_description(source, LINKED)
+    monkeypatch.setattr(ElementTree, "fromstring", parse)
+    meta = inspect_image(source).acquisition
+    assert (meta.instrument, meta.objective, meta.device) == ("Scope", "Lens", "Camera")
+    assert not meta.warning and len(calls) == 1
+
+
+@pytest.mark.parametrize("xml", [
+    '<!DOCTYPE OME [<!ENTITY name "Scope">]>' + LINKED.replace("Scope", "&name;"),
+    '<!DOCTYPE OME SYSTEM "companion.dtd">' + LINKED,
+    LINKED.replace("<TiffData/>", '<TiffData><UUID FileName="other.tif"/></TiffData>'),
+    LINKED.replace("</OME>", ""),
+    LINKED.replace("<OME>", "<OME><BinaryOnly MetadataFile=\"companion.xml\"/>"),
+], ids=["entity", "external-dtd", "linked-file", "truncated", "binary-only"])
+def test_invalid_or_external_ome(paths, xml, monkeypatch):
+    source, _ = paths
+    write_description(source, xml)
+    monkeypatch.setattr(tif.TiffFile, "series", property(lambda _: pytest.fail("Discovered series")))
+    info = inspect_image(source)
+    assert not info.supported and info.acquisition is None
+
+
+def test_audit_keeps_error_rows_and_escapes_text(tmp_path, monkeypatch):
+    import csv
+    from pathlib import Path
+    import runpy
+    import sys
+
+    folder, report = tmp_path / "inputs", tmp_path / "review.csv"
+    folder.mkdir()
+    (folder / "=bad.tif").write_bytes(b"not a TIFF")
+    write_description(folder / "ok.tif", LINKED.replace("Scope", "  +formula"))
+    script = Path(__file__).resolve().parents[1] / "examples" / "audit_metadata.py"
+    monkeypatch.setattr(sys, "argv", [str(script), str(folder), str(report), "--facility", "@facility"])
+    runpy.run_path(str(script), run_name="__main__")
+    with report.open(encoding="utf-8-sig", newline="") as stream:
+        bad, good = csv.DictReader(stream)
+    assert bad.keys() == good.keys() and "TIFF" in bad["review"]
+    assert bad["file"] == "'=bad.tif" and bad["candidate_x_um_px"] == ""
+    assert good["microscope"] == "'  +formula" and good["facility_supplied"] == "'@facility"
+    assert good["candidate_x_um_px"] == "0.4"
 
 
 def write_ome(path, sizes, version="2015-01"):

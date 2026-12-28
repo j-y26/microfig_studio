@@ -4,7 +4,9 @@ from dataclasses import replace
 from datetime import date
 import json
 
+import numpy as np
 import pytest
+import tifffile as tif
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QFileDialog, QInputDialog
 from test_matching import saved, write_tag
@@ -40,6 +42,35 @@ def names(browser):
 
 def group(browser, *key):
     browser.groups.setCurrentItem(browser.group_rows[key])
+
+
+@pytest.mark.parametrize("kind", ["stack", "alpha", "broken", "rgb"])
+def test_profile_from_tiff(window, paths, monkeypatch, kind):
+    source, _ = paths
+    if kind == "stack":
+        tif.imwrite(source, np.ones((2, 32, 32), "u1"), photometric="minisblack")
+    else:
+        tif.imwrite(source, np.ones((32, 32, 4 if kind == "alpha" else 3), "u1"),
+                    photometric="rgb", compression="deflate")
+    if kind == "broken":
+        # The directory is valid but the compressed stream cannot be decoded.
+        with tif.TiffFile(source) as tiff:
+            offset = tiff.pages[0].dataoffsets[0]
+        with source.open("r+b") as stream:
+            stream.seek(offset)
+            stream.write(b"invalid")
+    dialogs, errors = [], []
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_: (str(source), ""))
+    monkeypatch.setattr(module.QMessageBox, "warning", lambda *args: errors.append(args[-1]))
+    monkeypatch.setattr(RecordDialog, "exec", lambda dialog: dialogs.append(dialog.info))
+    browser = LibraryDialog(window, True)
+    browser.create_from_file()
+    if kind == "rgb":
+        assert not errors and len(dialogs) == 1 and dialogs[0].supported
+    else:
+        assert not dialogs and len(errors) == 1
+        assert {"alpha": "alpha", "stack": "Multipage", "broken": "TIFF"}[kind] in errors[0]
+    assert not window.settings.profiles
 
 
 def test_import_into_an_empty_library_without_an_image(window, tmp_path, monkeypatch):

@@ -1,10 +1,11 @@
 """Read single-plane TIFFs and publish verified copies. Never replace an original."""
 
 import os
+import re
 from contextlib import contextmanager
 from fractions import Fraction
 from pathlib import Path
-from struct import error as StructError
+from struct import error as StructError, unpack
 from tempfile import NamedTemporaryFile
 from xml.etree import ElementTree
 from zlib import error as ZlibError
@@ -23,13 +24,18 @@ class ImageError(ValueError):
     """An image cannot safely be read or exported."""
 
 
-def _flat_ome_rgb(tiff: tif.TiffFile, page: tif.TiffPage) -> bool:
+class _LocalXML(ElementTree.TreeBuilder):
+    """Reject document types before the parser can process declared entities."""
+
+    def doctype(self, name, pubid, system):
+        raise ElementTree.ParseError("OME document types are unsupported.")
+
+
+def _flat_ome_rgb(root: ElementTree.Element, page: tif.TiffPage) -> bool:
     """Allow one local RGB image only when OME and the TIFF directory agree."""
     if page.axes != "YXS" or page.samplesperpixel != 3:
         return False
-    try:
-        root = ElementTree.fromstring(tiff.ome_metadata)
-    except ElementTree.ParseError:
+    if root.tag.split("}")[-1] != "OME":
         return False
     images = root.findall("{*}Image")
     if len(images) != 1 or root.find("{*}BinaryOnly") is not None:
@@ -147,39 +153,48 @@ def _decode(page: tif.TiffPage) -> np.ndarray:
     return result
 
 
+def _tag_name(value) -> str:
+    """Unknown TIFF enum values remain integers in tifffile."""
+    return getattr(value, "name", str(value))
+
+
 def _layout_error(tiff: tif.TiffFile, page: tif.TiffPage) -> str | None:
     """Require an unambiguous flat layout before decoding any samples."""
     if len(tiff.pages) != 1 or page.subifds:
         return "Multipage TIFFs, stacks and pyramids are unsupported."
+    # tifffile logs and skips unreadable entries. A dropped description could
+    # otherwise make a damaged OME file appear to be a plain TIFF.
+    handle, fmt = tiff.filehandle, tiff.tiff
+    handle.seek(page.offset)
+    declared, = unpack(fmt.tagnoformat, handle.read(fmt.tagnosize))
+    if declared != len(page.tags):
+        return "Unreadable TIFF directory entry."
     if page.tags.valueof("Orientation", 1) != 1:
         return "Only top-left TIFF orientation is supported."
     if (page.dtype not in (np.dtype("uint8"), np.dtype("uint16"))
             or page.bitspersample not in (8, 16)):
         return "Expected unsigned 8-bit or 16-bit samples."
-    if page.compression.name not in ("NONE", "DEFLATE", "ADOBE_DEFLATE", "LZW"):
-        return f"Unsupported compression {page.compression.name}. Use uncompressed TIFF."
+    if _tag_name(page.compression) not in ("NONE", "DEFLATE", "ADOBE_DEFLATE", "LZW"):
+        return f"Unsupported compression {_tag_name(page.compression)}. Use uncompressed TIFF."
     if page.predictor != 1:
         return "TIFF predictors are unsupported. Use uncompressed TIFF without prediction."
 
     # Three planes can represent independent acquisition channels. Require
     # interleaved RGB samples and a matching photometric interpretation.
-    layout = (page.photometric.name, page.axes, page.samplesperpixel)
+    layout = (_tag_name(page.photometric), page.axes, page.samplesperpixel)
     if layout not in (("MINISBLACK", "YX", 1), ("RGB", "YXS", 3)):
-        return "Expected MINISBLACK grayscale or interleaved RGB without alpha."
+        return f"Unsupported {layout[0]} layout. Expected MINISBLACK grayscale or interleaved RGB without alpha."
     if tiff.is_imagej:
         return "ImageJ metadata requires separate validation. Use a flat TIFF."
-    reason = _segment_error(page, tiff.filehandle.size)
-    if reason:
-        return reason
-    if tiff.is_ome:
-        # Avoid series reconstruction, which may interpret the RGB samples as
-        # three planes or follow references to other files.
-        if not _flat_ome_rgb(tiff, page):
-            return "Only one self-contained OME RGB plane matching the TIFF layout is supported."
-        return None
-    if len(tiff.series) != 1 or tiff.series[0].axes != page.axes:
-        return "Unsupported series or axes. Expected a single YX or YXS image."
-    return None
+    # Avoid TiffFile.series entirely. Some series readers search the directory
+    # for companion files even when multifile OME reading is disabled.
+    if page.is_micromanager:
+        return "Micro-Manager datasets require separate validation."
+    if page.is_shaped:
+        shaped = tif.tifffile.shaped_description_metadata(page.shaped_description)
+        if tuple(shaped["shape"]) != page.shape or shaped.get("axes", page.axes) != page.axes:
+            return "Unsupported series or axes. Expected a single YX or YXS image."
+    return _segment_error(page, tiff.filehandle.size)
 
 
 def _inspect(tiff: tif.TiffFile, path: Path) -> ImageInfo:
@@ -188,6 +203,19 @@ def _inspect(tiff: tif.TiffFile, path: Path) -> ImageInfo:
         raise ImageError(f"{path.name} contains no readable TIFF pages.")
     page = tiff.pages[0]
     reason = _layout_error(tiff, page)
+    root = None
+    # tifffile identifies OME by the closing tag. Also catch truncated XML so
+    # it cannot fall through as an ordinary TIFF with no acquisition evidence.
+    if not reason and (tiff.is_ome or re.search(r"<(?:[\w.-]+:)?OME\b", page.description)):
+        try:
+            root = ElementTree.fromstring(page.description, parser=ElementTree.XMLParser(target=_LocalXML()))
+        except (ElementTree.ParseError, LookupError, ValueError):
+            reason = "Invalid OME XML. Document types and external references are unsupported."
+        else:
+            if len(page.tags.getall(270, ())) != 1 or not _flat_ome_rgb(root, page):
+                reason = "Only one self-contained OME RGB plane matching the TIFF layout is supported."
+    elif not reason and re.search(r"<(?:[\w.-]+:)?OME\b", page.description1):
+        reason = "Ambiguous TIFF descriptions containing OME XML."
     x = page.tags.valueof("XResolution")
     y = page.tags.valueof("YResolution")
     # Keep exact rational values, including unequal X and Y. Even valid DPI
@@ -203,21 +231,28 @@ def _inspect(tiff: tif.TiffFile, path: Path) -> ImageInfo:
 
     # When ResolutionUnit is omitted tifffile returns the integer default 2.
     # With no resolution at all, write a unitless derivative, never guessed DPI.
-    unit = tif.RESUNIT(page.resolutionunit).name if resolution else "NONE"
+    unit = "NONE"
+    try:
+        declared = tif.RESUNIT(page.resolutionunit)
+    except (TypeError, ValueError):
+        reason = reason or f"Invalid TIFF resolution unit {page.resolutionunit}."
+    else:
+        if resolution:
+            unit = declared.name
     return ImageInfo(
         path=path, width=page.imagewidth, height=page.imagelength,
         channels=page.samplesperpixel, pages=len(tiff.pages),
         dtype=str(page.dtype), bits_per_sample=page.bitspersample,
-        photometric=page.photometric.name, compression=page.compression.name,
+        photometric=_tag_name(page.photometric), compression=_tag_name(page.compression),
         axes=page.axes, resolution=resolution, resolution_unit=unit,
-        unsupported_reason=reason, acquisition=acquisition(tiff) if reason is None else None,
+        unsupported_reason=reason, acquisition=acquisition(page, root) if reason is None else None,
     )
 
 
 def _read(path: Path, *, decode: bool) -> ImageInfo | Image:
     """Inspect and optionally decode from the same open file."""
     try:
-        with tif.TiffFile(path) as tiff:
+        with tif.TiffFile(path, _multifile=False) as tiff:
             info = _inspect(tiff, path)
             if not decode:
                 return info
@@ -229,7 +264,7 @@ def _read(path: Path, *, decode: bool) -> ImageInfo | Image:
     except (ImageError, FileNotFoundError, PermissionError):
         raise
     # Compression codecs report damaged data as RuntimeError.
-    except (ValueError, TypeError, IndexError, OSError, ZlibError, StructError, EOFError, RuntimeError) as exc:
+    except (ValueError, TypeError, LookupError, OverflowError, OSError, ZlibError, StructError, EOFError, RuntimeError) as exc:
         raise ImageError(f"Cannot read TIFF {path.name}: {exc}") from exc
 
 

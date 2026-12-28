@@ -7,26 +7,42 @@ from pathlib import Path
 from microfig_studio.image_io import inspect_image
 
 
+def spreadsheet_value(value):
+    """Keep numeric measurements numeric and formula-like text literal."""
+    if isinstance(value, str) and (value.startswith(("\t", "\r", "\n"))
+                                   or value.lstrip().startswith(("=", "+", "-", "@"))):
+        return "'" + value
+    return value
+
+
 def records(folder, facility):
     for path in sorted(folder.rglob("*")):
         if not path.is_file() or path.suffix.lower() not in (".tif", ".tiff"):
             continue
-        info = inspect_image(path)
-        meta = info.acquisition
+        try:
+            info = inspect_image(path)
+        except (OSError, ValueError) as exc:
+            info = None
+            review = f"Cannot inspect TIFF. {exc}"
+        else:
+            review = info.unsupported_reason
+        meta = info.acquisition if info else None
         spacing = meta.spacing if meta else None
-        yield {
+        row = {
             "file": path.relative_to(folder).as_posix(), "facility_supplied": facility,
             "microscope": meta.instrument if meta else "", "device": meta.device if meta else "",
             "objective": meta.objective if meta else "", "nominal": meta.nominal if meta else "",
             "na": meta.na if meta else "", "binning": meta.binning if meta else "",
-            "zoom": meta.zoom if meta else "", "width_px": info.width, "height_px": info.height,
-            "bits_per_channel": info.bits_per_sample, "channels": info.channels,
+            "zoom": meta.zoom if meta else "", "width_px": info.width if info else "",
+            "height_px": info.height if info else "", "bits_per_channel": info.bits_per_sample if info else "",
+            "channels": info.channels if info else "",
             "candidate_x_um_px": spacing.x if spacing else "",
             "candidate_y_um_px": spacing.y if spacing else "",
             "source": meta.source if meta else "",
-            "review": info.unsupported_reason or meta.warning or
+            "review": review or (meta and meta.warning) or
                       ("Confirm spacing" if spacing else "No verified calibration metadata"),
         }
+        yield {key: spreadsheet_value(value) for key, value in row.items()}
 
 
 if __name__ == "__main__":

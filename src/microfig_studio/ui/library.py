@@ -3,6 +3,7 @@
 from collections import Counter
 from dataclasses import replace
 from datetime import date
+from html import escape
 from math import prod
 from pathlib import Path
 import re
@@ -17,7 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..calibration import CalibrationProfile, Spacing, convert_length
-from ..image_io import inspect_image
+from ..image_io import load_image
 from ..naming import clean
 from ..matching import (
     CALCULATED, IMMERSIONS, close, contradictions, evidence_for, fingerprint, lens, lens_label, rescanned, split_lens,
@@ -141,9 +142,11 @@ class RecordDialog(QDialog):
         else:
             form.addRow("Name", self.name)
         self.summary = QLabel(objectName="muted")
+        self.summary.setTextFormat(Qt.PlainText)
         self.summary.setWordWrap(True)
         layout.addWidget(self.summary)
         self.warning = QLabel(objectName="warning")
+        self.warning.setTextFormat(Qt.PlainText)
         self.warning.setWordWrap(True)
         layout.addWidget(self.warning)
         self.current.toggled.connect(self.describe)
@@ -435,7 +438,9 @@ class RecordDialog(QDialog):
         return spacing, size, self.base and evidence_for(self.base, size, self.zoom(), spacing)
 
     def describe(self, *_):
-        self.warning.hide()
+        warning = self.info.acquisition.warning if self.info else ""
+        self.warning.setText(warning)
+        self.warning.setVisible(bool(warning))
         if not self.microscope:
             self.summary.setText("Saves the current look, and the bar length if you typed one.")
             return
@@ -455,8 +460,8 @@ class RecordDialog(QDialog):
         sampling = evidence and evidence.sampling
         if sampling and not close(sampling, spacing):
             # A wrong profile would apply itself to every matching image.
-            self.warning.setText(f"The file suggests {sampling.x:.4g} µm/px. Check the pixel size "
-                                 "before saving. This profile will apply automatically.")
+            self.warning.setText((warning + " " if warning else "") +
+                                 f"The file suggests {sampling.x:.4g} µm/px. Check the pixel size before saving.")
             self.warning.show()
 
     def store(self):
@@ -1338,9 +1343,12 @@ class LibraryDialog(QDialog):
         if not path:
             return
         try:
-            info = inspect_image(path)
-        except (OSError, ValueError) as error:
-            QMessageBox.warning(self, "Cannot read TIFF", str(error))
+            # A compatible header alone cannot prove that every strip decodes.
+            # Retain only the verified metadata while the dialog is open.
+            info = load_image(path).info
+        except (OSError, ValueError, MemoryError) as error:
+            message = str(error) or "Insufficient memory."
+            QMessageBox.warning(self, "Cannot read TIFF", f"<p>{escape(message)}</p>")
             return
         self.create(info=info)
 

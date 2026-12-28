@@ -110,6 +110,15 @@ def test_missing_strips_do_not_enter_batch(window, series, tmp_path, monkeypatch
     assert bad.name in warned[0]
 
 
+def test_unknown_tag_keeps_good_rows(window, series, monkeypatch):
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args[-1]))
+    change_table(series[1], "Compression", first=63099)
+    assert window.workspace.open(series)
+    assert [e.info.path for e in window.workspace.entries] == series[::2]
+    assert "63099" in warnings[0]
+
+
 def test_list_visibility(window, series):
     w = window.workspace
     assert w.isVisible() and window.list_tool.isChecked()

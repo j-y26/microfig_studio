@@ -105,6 +105,7 @@ class CalibrationEditor(QWidget):
         self.details.toggled.connect(
             lambda on: self.details.setText(f"More details {'▾' if on else '▸'}"))
         self.warning = QLabel(objectName="warning")
+        self.warning.setTextFormat(Qt.PlainText)
         self.warning.setWordWrap(True)
         layout.addWidget(self.warning)
         self.use_detected = QPushButton(objectName="action")

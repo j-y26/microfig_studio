@@ -232,6 +232,44 @@ def test_unsupported(paths, shape, dtype, options, reason):
         load_image(source)
 
 
+@pytest.mark.parametrize("name", ["Compression", "PhotometricInterpretation", "ResolutionUnit"])
+def test_unknown_tag_codes(paths, name):
+    source, _ = paths
+    tif.imwrite(source, np.ones((8, 12), "u1"), metadata=None, byteorder="<", resolution=(72, 72))
+    change_table(source, name, first=63099)
+    info = inspect_image(source)
+    assert not info.supported and info.acquisition is None
+    assert "63099" in info.unsupported_reason
+    with pytest.raises(ImageError, match="63099"):
+        load_image(source)
+
+
+def test_no_implicit_series_discovery(paths, monkeypatch):
+    source, _ = paths
+    pixels = np.ones((11, 16), "u1")
+    tif.imwrite(source, pixels)
+    # Series discovery may consult adjacent files, including NDTiff.index.
+    monkeypatch.setattr(tif.TiffFile, "series", property(lambda _: pytest.fail("Discovered series")))
+    np.testing.assert_array_equal(load_image(source).pixels, pixels)
+    tif.imwrite(source, pixels, metadata={"axes": "ZY"})
+    assert not inspect_image(source).supported
+    tif.imwrite(source, pixels, metadata=None, extratags=[(51123, "s", 0, '{"a": 1}', False)])
+    assert "Micro-Manager" in inspect_image(source).unsupported_reason
+
+
+def test_dropped_directory_entry(paths):
+    source, _ = paths
+    tif.imwrite(source, np.ones((12, 16), "u1"), metadata=None, byteorder="<", description="example")
+    with tif.TiffFile(source) as tiff:
+        offset = tiff.pages[0].tags["ImageDescription"].offset
+    with source.open("r+b") as stream:
+        stream.seek(offset + 8)
+        stream.write((source.stat().st_size + 1).to_bytes(4, "little"))
+    assert not inspect_image(source).supported
+    with pytest.raises(ImageError, match="directory"):
+        load_image(source)
+
+
 def test_damage(paths):
     source, _ = paths
     for header in (b"invalid header", b"II*", b"MM\x00*"):

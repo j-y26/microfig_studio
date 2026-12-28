@@ -2,7 +2,6 @@
 
 from dataclasses import dataclass
 import re
-from xml.etree import ElementTree
 
 from .calibration import Spacing, convert_length
 
@@ -19,6 +18,7 @@ class Acquisition:
     spacing: Spacing | None = None
     source: str = ""
     warning: str = ""
+    ambiguous_setup: bool = False
 
 
 def _device(node):
@@ -27,14 +27,22 @@ def _device(node):
     return " ".join(filter(None, (node.get("Manufacturer"), node.get("Model"))))
 
 
-def _linked(parent, kind, reference):
-    """Follow OME IDs. Never substitute the first of several instruments."""
-    if parent is None:
+def _linked(root, parent, kind, references, warnings):
+    """Resolve a unique ID in the selected instrument, never in a different one."""
+    items = parent.findall("{*}" + kind) if parent is not None else []
+    if not references and not items:
         return None
-    items = parent.findall("{*}" + kind)
-    if reference is not None:
-        items = [item for item in items if item.get("ID") == reference.get("ID")]
-    return items[0] if len(items) == 1 else None
+    if len(references) == 1:
+        key = references[0].get("ID", "")
+        items = [item for item in items if key.strip() and item.get("ID") == key]
+    if len(references) <= 1 and len(items) == 1:
+        # A single unreferenced component is common in flat microscope exports.
+        # A repeated target ID elsewhere makes even an explicit link ambiguous.
+        key = items[0].get("ID")
+        if not key or sum(node.get("ID") == key for node in root.findall(".//{*}" + kind)) == 1:
+            return items[0]
+    warnings.append(f"Missing or ambiguous OME {kind.lower()} reference.")
+    return None
 
 
 def _physical_size(root, pixels):
@@ -55,26 +63,32 @@ def _physical_size(root, pixels):
     return Spacing(*values) if values[0] is not None else None
 
 
-def acquisition(tiff):
+def acquisition(page, root):
     """Extract only displayable fields. No serial numbers, paths or acquisition dates."""
-    page = tiff.pages[0]
-    if not tiff.is_ome:
+    if root is None:
         # Generic TIFF tags can identify the camera alone. They do not establish
         # the microscope or a verified vendor-specific calibration.
         device = " ".join(str(page.tags.valueof(k) or "") for k in ("Make", "Model")).strip()
         return Acquisition(device=device)
 
-    root = ElementTree.fromstring(tiff.ome_metadata)
     image = root.find("{*}Image")
     pixels = image.find("{*}Pixels")
-    instrument = _linked(root, "Instrument", image.find("{*}InstrumentRef"))
-    scope = _linked(instrument, "Microscope", None)
-    lens = _linked(instrument, "Objective", image.find("{*}ObjectiveSettings"))
-    detector = pixels.find("{*}Channel/{*}DetectorSettings")
-    camera = _linked(instrument, "Detector", detector)
+    warnings = []
+    instrument = _linked(root, root, "Instrument", image.findall("{*}InstrumentRef"), warnings)
+    scope = _linked(root, instrument, "Microscope", [], warnings)
+    lens = _linked(root, instrument, "Objective", image.findall("{*}ObjectiveSettings"), warnings)
+    settings = pixels.findall("{*}Channel/{*}DetectorSettings")
+    detector = settings[0] if len(settings) == 1 else None
+    # Some exports record binning directly without defining any detector ID.
+    # Keep that channel fact, but never attach it to an unresolved camera.
+    camera = None
+    if detector is None or "ID" in detector.attrib or root.find("{*}Instrument/{*}Detector") is not None:
+        camera = _linked(root, instrument, "Detector", settings, warnings)
+        if camera is None:
+            detector = None
+    ambiguous_setup = bool(warnings)
     objective = _device(lens)
     nominal = lens.get("NominalMagnification", "") if lens is not None else ""
-    warnings = []
     # A lens designation can contradict the exported magnification field.
     # Report both, and never derive physical spacing from either.
     match = re.search(r"(\d+(?:\.\d+)?)\s*[x×]", objective, re.I)
@@ -95,5 +109,5 @@ def acquisition(tiff):
         binning=detector.get("Binning", "") if detector is not None else "",
         zoom=detector.get("Zoom", "") if detector is not None else "",
         spacing=spacing, source="OME physical pixel size" if spacing else "",
-        warning=" ".join(warnings),
+        warning=" ".join(warnings), ambiguous_setup=ambiguous_setup,
     )
