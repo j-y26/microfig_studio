@@ -210,6 +210,10 @@ class Settings:
         Choices map IDs to "skip", "mine", "theirs" or "both". Without them nothing local is
         replaced: new records are added and different ones arrive as numbered copies.
         """
+        return self.plan_merge(other, choices)[0]
+
+    def plan_merge(self, other, choices=None):
+        """Return the merged library and ID changes so the preview can show actual links."""
         default = {"new": "add", "different": "both", "same": "skip"}
         changes = [(c, (choices or {}).get(c.item.profile_id, default[c.status]) if c.status != "same" else "skip")
                    for c in self.compare(other)]
@@ -245,7 +249,7 @@ class Settings:
         known = {p.profile_id for p in result.presets}
         return replace(result, profiles=tuple(
             replace(p, preset_id="") if p.preset_id not in known and p not in self.profiles else p
-            for p in result.profiles))
+            for p in result.profiles)), moved
 
 
 @dataclass(frozen=True)

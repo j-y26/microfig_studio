@@ -254,10 +254,11 @@ default. **Short name** stands for a long microscope name in the default, such a
 applies to every profile of that microscope in the same collection.
 
 Save one profile for each image size and zoom you use. **Duplicate…** a profile and change
-either one, and the pixel size follows, assuming the same field was scanned. It is marked
-*calculated, please check*, because a cropped camera image keeps its pixel size instead.
-Type a size to replace it. Nothing is calculated for another shape, such as 1024 × 512,
-which may be a smaller region.
+either one, and the pixel size follows, assuming the same field was scanned. Check the field
+of view and acquisition settings before saving a calculated size. A cropped camera image
+keeps its pixel size. You can type a pixel size to replace the calculated value. Another
+shape, such as 1024 × 512, may be a smaller region, so the size is left blank.
+Changing the measurement or acquisition setup clears an inherited verification date.
 
 Open images that match the new profile exactly and have no pixel size yet receive it at once.
 A warning appears when the pixel size disagrees with the file. Check it, because
@@ -313,10 +314,13 @@ and **Presets…** open the same window.
 - **Library → Export selected…** writes profiles exactly as saved, with their presets, to share. **Export all…**
   includes notes. No local folders or image data are included. **Export this collection…** (or microscope)
   writes everything in the group open on the left.
-- **Library → Import…** first lists what the file holds. Untick new records you do not want. For
-  those that differ from yours it shows the change and offers **Keep mine** (default), **Use
-  imported** or **Keep both**. Identical records are skipped, so importing a file twice adds
-  nothing. Linked presets come along with their profiles.
+- **Library → Import…** lets you select a row to review the pixel sizes, field of view,
+  source and linked preset. **More details** shows notes and acquisition metadata.
+  Untick new records you do not want. Compare conflicting records side by side and
+  choose **Keep mine** (default), **Use imported** or **Keep both**. Identical records are skipped, so importing a file twice adds
+  nothing. Linked presets come along with their profiles. Confirm the selected profiles
+  suit your setup before importing them. They can apply automatically to matching images.
+  Importing only presets skips this confirmation.
 
 Files from earlier versions still open. Their facilities become collections, archived records
 return to the list, and a profile label is added to the end of the default name. Earlier versions cannot read a library saved by this one.

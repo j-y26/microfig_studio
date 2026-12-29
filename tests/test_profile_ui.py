@@ -151,7 +151,7 @@ def test_camera_asks_for_the_objective(window, paths, monkeypatch):
     assert card.name == "Which objective?" and [b.text() for b in card.buttons] == ["4x Air", "10x Air"]
     dialogs = catch(monkeypatch, "RecordDialog")
     card.buttons[1].click()
-    assert "calculated, please check" in dialogs[0].summary.text()
+    assert "Calculated pixel size" in dialogs[0].warning.text()
     new = window.settings.profiles[-1]
     assert (new.objective, new.reference_size, new.spacing) == ("10x Air", (64, 64), Spacing(0.4, 0.4))
     # A camera file can never match by itself, but this image was the one described.
@@ -249,7 +249,7 @@ def test_new_size_is_added(window, paths, monkeypatch, size):
     assert window.card.save.text() == f"Add a profile for {size} × {size}" and window.status.text() == "New image size"
     dialogs = catch(monkeypatch, "RecordDialog")
     window.card.save.click()
-    assert "calculated, please check" in dialogs[0].summary.text() and dialogs[0].warning.isHidden()
+    assert "Calculated pixel size" in dialogs[0].warning.text() and not dialogs[0].warning.isHidden()
     new = window.settings.profiles[-1]
     assert new.reference_size == (size, size) and new.spacing.x == pytest.approx(0.135 * 1024 / size)
     assert (new.source, new.verified_on, new.preset_id) == ("Calculated from 1024 × 1024", None, look.profile_id)

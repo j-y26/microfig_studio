@@ -291,6 +291,21 @@ def test_edit_pixel_size_without_an_image(window, tmp_path):
     assert changed.source == "Stage micrometer"
 
 
+def test_edit_calculated_profile(window):
+    original = replace(record("Calculated"), source="Calculated from 256 × 256", verified_on=date(2026, 1, 1))
+    window.settings = Settings().put(original)
+    dialog = RecordDialog(window, True, original)
+    dialog.fields["notes"].setText("Same measurement")
+    dialog.store()
+    saved, = window.settings.profiles
+    assert saved.verified_on == original.verified_on
+    dialog = RecordDialog(window, True, saved)
+    dialog.size.setText("0.45")
+    dialog.store()
+    changed, = window.settings.profiles
+    assert changed.verified_on is None and changed.source == "Calibrated manually"
+
+
 def test_new_profile_starts_in_the_open_group(full, monkeypatch):
     opened = []
 
@@ -349,9 +364,9 @@ def scanned(window, tmp_path):
 def test_duplicate_calculates(scanned, monkeypatch, tmp_path):
     def change(dialog):
         assert dialog.dimensions.text() == "64 × 64" and dialog.size.text() == "0.5"
-        assert "calculated" not in dialog.summary.text() and dialog.fields["source"].text() == "Stage micrometer"
+        assert "Calculated pixel size" not in dialog.warning.text() and dialog.fields["source"].text() == "Stage micrometer"
         dialog.dimensions.setText("128 × 128")
-        assert dialog.size.text() == "0.25" and "calculated, please check" in dialog.summary.text()
+        assert dialog.size.text() == "0.25" and "Calculated pixel size" in dialog.warning.text()
         assert dialog.fields["source"].text() == "Calculated from 64 × 64" and not dialog.fields["verified_on"].text()
 
     browser = duplicate(scanned, monkeypatch, change)
@@ -370,7 +385,7 @@ def test_duplicate_with_a_typed_size(scanned, monkeypatch):
         dialog.dimensions.setText("128 × 128")
         dialog.size.selectAll()
         QTest.keyClicks(dialog.size, "0.3")
-        assert "calculated" not in dialog.summary.text() and dialog.fields["source"].text() == "Calibrated manually"
+        assert "Calculated pixel size" not in dialog.warning.text() and dialog.fields["source"].text() == "Calibrated manually"
         dialog.dimensions.setText("256 × 256")  # A typed size is never replaced
         assert dialog.size.text() == "0.3"
 
@@ -397,4 +412,4 @@ def test_editing_never_recalculates(scanned):
     item = replace(scanned.settings.profiles[0], fingerprint=None)
     dialog = RecordDialog(scanned, True, item)
     dialog.dimensions.setText("128 × 128")
-    assert dialog.size.text() == "0.5" and "calculated" not in dialog.summary.text()
+    assert dialog.size.text() == "0.5" and "Calculated pixel size" not in dialog.warning.text()

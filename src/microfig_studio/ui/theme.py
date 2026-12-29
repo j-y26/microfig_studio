@@ -74,7 +74,7 @@ QPushButton#close { padding: 0; color: #798492; font-size: 18px; }
 QPushButton#close:hover { background: #3a434e; color: #e9eef3; }
 QLineEdit:focus, QComboBox:focus { border-color: #73e3cc; }
 QDoubleSpinBox:disabled { color: #798492; }
-QTreeWidget, QPlainTextEdit, QLineEdit, QComboBox, QDoubleSpinBox, QSpinBox { background: #101317; padding: 4px 6px; border: 1px solid #30363e; border-radius: 5px; }
+QTreeWidget, QTextBrowser, QPlainTextEdit, QLineEdit, QComboBox, QDoubleSpinBox, QSpinBox { background: #101317; padding: 4px 6px; border: 1px solid #30363e; border-radius: 5px; }
 QComboBox::drop-down { subcontrol-origin: padding; subcontrol-position: center right; width: 26px; border: none; }
 QComboBox::down-arrow { image: url("CHEVRON"); width: 12px; height: 12px; }
 QComboBox QLineEdit { background: transparent; border: none; padding: 0; }

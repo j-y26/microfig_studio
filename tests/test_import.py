@@ -7,7 +7,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFileDialog
 from test_manager import full, group, record  # noqa: F401
 
-from microfig_studio.calibration import Spacing
+from microfig_studio.calibration import Fingerprint, Spacing
 from microfig_studio.profiles import Preset, Settings, decode, encode
 from microfig_studio.rendering import Style
 from microfig_studio.ui.library import ImportDialog, LibraryDialog
@@ -89,17 +89,56 @@ def test_preview(window, shared):
     dialog = ImportDialog(window, mine, shared, "shared.json")
     sections = [dialog.tree.topLevelItem(i).text(0) for i in range(dialog.tree.topLevelItemCount())]
     assert sections == ["New (1)", "Different from yours (1)", "Already in your library (2)"]
-    assert dialog.tree.topLevelItem(1).child(0).text(2) == "9 → 0.5 µm/px"
+    assert "High" in dialog.details.toPlainText()
+    assert not dialog.go.isEnabled()
+    dialog.accept()
+    assert not dialog.result()
+    dialog.confirm.click()
+    dialog.tree.setCurrentItem(dialog.tree.topLevelItem(1).child(0))
+    text = dialog.details.toPlainText()
+    assert "Current" in text and "Imported" in text and "9 µm/px" in text and "0.5 µm/px" in text
+    assert "#f1be75" in dialog.details.toHtml()
+    assert dialog.go.isEnabled()
     # My version is kept unless the user says otherwise.
     assert dialog.go.text() == "Import 1"
     dialog.tree.topLevelItem(0).setCheckState(0, Qt.Unchecked)
     assert not dialog.go.isEnabled() and dialog.merged() == mine
     dialog.different[0][1].setCurrentIndex(1)
     assert dialog.go.text() == "Import 1" and shared.profiles[1] in dialog.merged().profiles
+    assert not dialog.confirm.isChecked() and not dialog.go.isEnabled()
+    dialog.confirm.click()
+    dialog.different[0][1].setCurrentIndex(2)
+    assert not dialog.go.isEnabled() and "Mid (2)" in dialog.details.toPlainText()
     again = ImportDialog(window, shared, shared, "shared.json")
     assert not again.go.isEnabled() and "already in your library" in again.note.text()
     fresh = ImportDialog(window, Settings(), shared, "shared.json")
     assert fresh.go.text() == "Import 3" and "1 linked scale bar preset." in fresh.note.text()
+
+
+def test_read_only_preview(window):
+    profile = replace(record("Scope"), spacing=Spacing(0.12345678901234, None),
+                      notes="<b>Check adapter</b>", fingerprint=Fingerprint(device="Camera", size=(512, 512)))
+    dialog = ImportDialog(window, Settings(), Settings().put(profile), "Scope")
+    text = dialog.details.toPlainText()
+    assert "0.12345678901234 µm/px" in text and "Unknown" in text and "Camera" not in text
+    dialog.more.click()
+    assert "Camera" in dialog.details.toPlainText() and profile.notes in dialog.details.toPlainText()
+    dialog.confirm.click()
+    dialog.go.click()
+    assert dialog.result() and dialog.merged().profiles == (profile,)
+
+
+def test_preset_preview_and_profile_link(window, shared):
+    mine = Settings().put(replace(shared.presets[0], length=123.456789, unit="nm"))
+    dialog = ImportDialog(window, mine, shared, "Linked")
+    assert "Auto" in dialog.details.toPlainText() and "123.456789 nm" in dialog.details.toPlainText()
+    dialog.different[0][1].setCurrentIndex(2)
+    assert "Look (2)" in dialog.details.toPlainText()
+    result = dialog.merged()
+    assert result.preset(result.profiles[0]).name == "Look (2)"
+    only = ImportDialog(window, Settings(), mine, "Presets")
+    assert only.confirm.isHidden() and only.warning.isHidden() and only.go.isEnabled()
+    assert "123.456789 nm" in only.details.toPlainText()
 
 
 def test_set_all_at_once(window, shared):

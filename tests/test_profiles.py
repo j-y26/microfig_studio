@@ -241,7 +241,12 @@ def test_share_a_profile_with_its_preset(image_window, paths, profile, monkeypat
     dlg.export_one.trigger()
     assert "exists" in warnings.pop()
     w.settings = Settings()
-    monkeypatch.setattr(ImportDialog, "exec", lambda self: self.go.isEnabled())
+
+    def confirm_import(dialog):
+        dialog.confirm.click()
+        return dialog.go.isEnabled()
+
+    monkeypatch.setattr(ImportDialog, "exec", confirm_import)
     dlg.import_file()
     dlg.import_file()  # Repeating an import adds nothing
     assert w.settings.profiles == (profile,) and w.settings.presets == (look,)

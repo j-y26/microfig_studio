@@ -14,7 +14,7 @@ from PySide6.QtGui import QColor, QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QCompleter, QDialog, QDialogButtonBox, QFileDialog,
     QFormLayout, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox,
-    QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QPushButton, QTextBrowser, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from ..calibration import CalibrationProfile, Spacing, convert_length
@@ -176,6 +176,7 @@ class RecordDialog(QDialog):
         base = existing or self.base or (window.calibration.profile if self.from_image else None)
         if base:
             values.update(vars(base))
+        self.original = base
         if self.base and self.info:
             # What the file or the user says about this image comes before the profile it starts from.
             self.known, self.origin = self.info.acquisition.spacing, self.info.acquisition.source
@@ -218,7 +219,7 @@ class RecordDialog(QDialog):
         if not self.from_image:
             if not self.base:
                 self.known = existing.spacing if existing else self.info and self.info.acquisition.spacing
-                self.origin = self.info.acquisition.source if self.info else ""
+                self.origin = existing.source if existing else self.info.acquisition.source if self.info else ""
             if self.known:
                 self.shown = size_text(self.known).split(" µm")[0]
                 self.size.setText(self.shown)
@@ -372,9 +373,7 @@ class RecordDialog(QDialog):
     def size_changed(self, text):
         """A typed size no longer comes from the file."""
         source = self.fields["source"]
-        if self.size.isModified() and text != self.shown:
-            self.calculated = False
-        if (self.info or self.base) and self.known and not source.isModified():
+        if (self.info or self.base or self.origin.startswith(CALCULATED)) and self.known and not source.isModified():
             source.setText(self.origin if text == self.shown else "Calibrated manually")
         self.describe()
 
@@ -397,8 +396,7 @@ class RecordDialog(QDialog):
         if self.calculated:
             self.origin = f"{CALCULATED} " + ", ".join(filter(None, (
                 pixels(base.reference_size), zoom != base.zoom and f"zoom {base.zoom:g}")))
-        self.shown = " × ".join(f"{v:.6g}" for v in dict.fromkeys((self.known.x, self.known.y or self.known.x))) \
-            if self.known else ""
+        self.shown = size_text(self.known).split(" µm")[0] if self.known else ""
         for key, text in (("source", self.origin), ("verified_on", str(base.verified_on or "") if same else "")):
             if not self.fields[key].isModified():
                 self.fields[key].setText(text)
@@ -441,6 +439,10 @@ class RecordDialog(QDialog):
 
     def describe(self, *_):
         warning = self.info.acquisition.warning if self.info else ""
+        if self.calculated and self.size.text() == self.shown and not self.current.isChecked():
+            warning = (warning + " " if warning else "") + (
+                "Calculated pixel size. Verify that the field of view and acquisition settings "
+                "support this calculation before saving.")
         self.warning.setText(warning)
         self.warning.setVisible(bool(warning))
         if not self.microscope:
@@ -454,8 +456,7 @@ class RecordDialog(QDialog):
             self.summary.setText(str(error))
             return
         size = f"{pixels(reference)} px" if reference else "any image size"
-        note = "   ·   calculated, please check" if self.calculated else ""
-        self.summary.setText(f"{size_text(spacing)}   ·   {size}{note}")
+        self.summary.setText(f"{size_text(spacing)}   ·   {size}")
         if evidence is None:
             self.summary.setText(self.summary.text() + "\nChoose this profile by hand. Only a profile made from an "
                                  "image can recognise later images.")
@@ -480,6 +481,9 @@ class RecordDialog(QDialog):
                 values["verified_on"] = date.fromisoformat(when) if when else None
                 values["source"] = values["source"] or "Calibrated manually"
                 spacing, reference, evidence = self.measure()
+                if self.current.isChecked() and not self.fields["source"].isModified():
+                    candidate = window.calibration.candidate
+                    values["source"] = candidate.source if candidate else "Calibrated manually"
                 preset_id = self.preset.currentData()
                 if preset_id == NEW:
                     # One look suits every scan size, so its name leaves the size out.
@@ -490,6 +494,14 @@ class RecordDialog(QDialog):
                 item = CalibrationProfile(name=name, spacing=spacing, reference_size=reference,
                                           fingerprint=evidence, preset_id=preset_id,
                                           profile_id=self.key, **values)
+                # A date verifies the measurement and its setup, independent of naming and appearance.
+                original = self.original
+                keys = ("spacing", "reference_size", "fingerprint", "instrument", "objective",
+                        "zoom", "configuration", "source")
+                if (original and item.verified_on and item.verified_on == original.verified_on
+                        and not self.fields["verified_on"].isModified()
+                        and any(getattr(original, k) != getattr(item, k) for k in keys)):
+                    item = replace(item, verified_on=None)
             else:
                 if not name:
                     raise ValueError("Enter a name.")
@@ -541,36 +553,34 @@ class MoveDialog(QDialog):
         return result
 
 
-def size_change(old, new):
-    first, second = (f"{s.x:.6g}" + (f" × {s.y:.6g}" if s.anisotropic else "") for s in (old, new))
-    return f"{first} → {second} µm/px" if first != second else "pixel size"
-
-
-def describe_change(settings, other, change):
-    """Name what differs between a local record and its imported version, the pixel size first."""
-    mine, item = change.mine, change.item
+def import_facts(library, item, more):
+    """Use the same field labels for both sides of a comparison, including missing values."""
     if isinstance(item, Preset):
-        parts = [f"length {mine.length or 'auto'} → {item.length or 'auto'}"] \
-            if (mine.length, mine.unit) != (item.length, item.unit) else []
-        parts += [f"{key.replace('_', ' ')} {getattr(mine.style, key)} → {getattr(item.style, key)}"
-                  for key in vars(item.style) if getattr(mine.style, key) != getattr(item.style, key)]
-    else:
-        parts = [size_change(mine.spacing, item.spacing)] if mine.spacing != item.spacing else []
-        for key, title in (("collection", "collection"), ("instrument", "microscope"), ("objective", "objective"),
-                           ("zoom", "zoom")):
-            if getattr(mine, key) != getattr(item, key):
-                parts.append(f"{title} {getattr(mine, key) or 'none'} → {getattr(item, key) or 'none'}")
-        if mine.reference_size != item.reference_size:
-            parts.append(f"image size {pixels(mine.reference_size) or 'any'} → {pixels(item.reference_size) or 'any'}")
-        parts += [title for key, title in (("source", "source"), ("configuration", "setup"), ("notes", "notes"),
-                                           ("verified_on", "verified date"), ("fingerprint", "recognition"))
-                  if getattr(mine, key) != getattr(item, key)]
-        ours, theirs = settings.preset(mine), other.preset(item)
-        if mine.preset_id != item.preset_id:
-            parts.append(f"preset {ours.name if ours else 'none'} → {theirs.name if theirs else 'none'}")
-    if mine.name != item.name:
-        parts.append(f"name {mine.name or 'default'} → {item.name or 'default'}")
-    return ", ".join(parts)
+        length = f"{format_length(item.length)} {item.unit}" if item.length else "Auto"
+        return {"Preset": item.name, "Length": length,
+                **{key.replace("_", " ").capitalize(): value for key, value in vars(item.style).items()}}
+
+    x, y = item.spacing.x, item.spacing.y
+    size = item.reference_size
+    preset = library.preset(item)
+    facts = {"Profile": library.title(item), "Collection": item.collection, "Microscope": item.instrument,
+             "Objective": item.objective, "Scan zoom": item.zoom, "Image size": pixels(size) or "Any",
+             "Pixel size X": f"{format_length(x)} µm/px",
+             "Pixel size Y": f"{format_length(y)} µm/px" if y else "Unknown",
+             "Field width": f"{size[0] * x:.10g} µm" if size else "",
+             "Field height": f"{size[1] * y:.10g} µm" if size and y else "Unknown",
+             "Size source": item.source, "Verified on": item.verified_on,
+             "Preset": preset.name if preset else "None",
+             "Length": (f"{format_length(preset.length)} {preset.unit}" if preset.length else "Auto") if preset else ""}
+    if more:
+        facts.update({"Short name": item.short_name, "Setup": item.configuration, "Notes": item.notes})
+        evidence = item.fingerprint
+        if evidence:
+            for key in ("instrument", "device", "objective", "binning", "zoom"):
+                facts[f"File {key}"] = getattr(evidence, key)
+            facts["File size (px)"] = pixels(evidence.size)
+            facts["File sampling"] = size_text(evidence.sampling) if evidence.sampling else ""
+    return facts
 
 
 class ImportDialog(QDialog):
@@ -583,23 +593,39 @@ class ImportDialog(QDialog):
         self.settings, self.other = settings, other
         self.setWindowTitle(f"Import “{title}”")
         room = self.screen().availableSize()
-        self.resize(min(px(940), room.width()), min(px(580), room.height()))
+        self.resize(min(px(1080), room.width()), min(px(720), room.height()))
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 18, 20, 16)
         layout.setSpacing(12)
         self.tree = QTreeWidget()
-        self.tree.setColumnCount(4)
-        self.tree.setHeaderLabels(["Name", "Belongs to", "Details", ""])
-        self.tree.setSelectionMode(QAbstractItemView.NoSelection)
-        self.tree.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.tree.setIndentation(px(18))
+        self.tree.setHeaderLabels(["Profiles and presets", "Decision"])
+        self.tree.setIndentation(px(14))
         header = self.tree.header()
         header.setStretchLastSection(False)
-        header.setSectionResizeMode(QHeaderView.Interactive)
-        header.setSectionResizeMode(2, QHeaderView.Stretch)
-        for column, width in ((0, 290), (1, 180), (3, 150)):
-            header.resizeSection(column, px(width))
-        layout.addWidget(self.tree, 1)
+        header.setSectionResizeMode(0, QHeaderView.Stretch)
+        header.resizeSection(1, px(154))
+        panes = QHBoxLayout()
+        layout.addLayout(panes, 1)
+        panes.addWidget(self.tree, 5)
+        preview = QVBoxLayout()
+        panes.addLayout(preview, 6)
+        self.details = QTextBrowser()
+        self.details.setAccessibleName("Import preview")
+        preview.addWidget(self.details)
+        self.more = QPushButton("More details ▸", objectName="disclosure")
+        self.more.setCheckable(True)
+        self.more.setAutoDefault(False)
+        self.more.toggled.connect(self.review)
+        preview.addWidget(self.more)
+        self.first = None
+        self.selected = {}
+        self.warning = QLabel("Imported calibration profiles may automatically apply to matching images.",
+                              objectName="warning")
+        self.warning.setWordWrap(True)
+        layout.addWidget(self.warning)
+        self.confirm = QCheckBox("I confirm the selected profiles are appropriate for my setup.")
+        self.confirm.toggled.connect(self.enable_import)
+        layout.addWidget(self.confirm)
         self.note = QLabel(objectName="muted")
         self.note.setWordWrap(True)
         layout.addWidget(self.note)
@@ -618,20 +644,19 @@ class ImportDialog(QDialog):
         order = sorted(self.changes, key=lambda c: isinstance(c.item, Preset))
         fresh = [c for c in order if c.status == "new" and c.item.profile_id not in linked]
         differs, same = ([c for c in order if c.status == s] for s in ("different", "same"))
+        self.tree.setColumnHidden(1, not differs)
         if fresh:
             top = self.section(f"New ({len(fresh)})")
             top.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable | Qt.ItemIsAutoTristate)
             for change in fresh:
-                name = settings.unique(change.item).name
-                extra = f"already in use, saved as {name}" if name != change.item.name else ""
-                row = self.add(top, change, extra)
-                row.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
+                row = self.add(top, change)
+                row.setFlags(row.flags() | Qt.ItemIsUserCheckable)
                 row.setCheckState(0, Qt.Checked)
                 self.new.append((change, row))
         if differs:
             top = self.section(f"Different from yours ({len(differs)})")
             for change in differs:
-                row = self.add(top, change, describe_change(settings, other, change))
+                row = self.add(top, change)
                 choice = QComboBox()
                 for text, value in self.CHOICES:
                     choice.addItem(text, value)
@@ -639,6 +664,7 @@ class ImportDialog(QDialog):
                 self.place(row, choice)
                 self.different.append((change, choice))
             if len(differs) > 1:
+                top.setFirstColumnSpanned(False)
                 self.all = QComboBox()
                 self.all.addItem("Set all…", "")
                 for text, value in self.CHOICES:
@@ -651,10 +677,16 @@ class ImportDialog(QDialog):
                 self.add(top, change)
             top.setExpanded(not (fresh or differs))
         self.tree.itemChanged.connect(self.count)
+        if self.first:
+            self.first.parent().setExpanded(True)
+            self.tree.setCurrentItem(self.first)
+        self.tree.currentItemChanged.connect(self.review)
         self.count()
 
     def section(self, title):
         row = QTreeWidgetItem(self.tree, [title])
+        row.setFirstColumnSpanned(True)
+        row.setToolTip(0, title)
         row.setFlags(Qt.ItemIsEnabled)
         font = row.font(0)
         font.setBold(True)
@@ -666,29 +698,67 @@ class ImportDialog(QDialog):
         """Give a menu inside the list the height it needs."""
         choice.setParent(self.tree)  # The style, and so the height, comes from the parent
         choice.ensurePolished()
-        row.setSizeHint(3, QSize(0, choice.sizeHint().height() + px(12)))
-        self.tree.setItemWidget(row, 3, choice)
+        row.setSizeHint(1, QSize(0, choice.sizeHint().height() + px(12)))
+        self.tree.setItemWidget(row, 1, choice)
 
-    def add(self, parent, change, details=""):
+    def add(self, parent, change):
         item = change.item
-        if isinstance(item, Preset):
-            place = "Scale bar preset"
-        else:
-            place = " › ".join(filter(None, (item.collection, item.instrument))) or "No collection"
-            details = details or f"{item.spacing.x:.4g} µm/px"
-        name = item.name if isinstance(item, Preset) else self.other.title(item)
-        row = QTreeWidgetItem(parent, [name, place, details])
-        row.setFlags(Qt.ItemIsEnabled)
-        for column in range(3):
-            row.setToolTip(column, row.text(column))
-        row.setForeground(1, QColor("#a2aebb"))
+        name = f"Preset · {item.name}" if isinstance(item, Preset) else self.other.title(item)
+        row = QTreeWidgetItem(parent, [name])
+        row.setFirstColumnSpanned(change.status != "different")
+        row.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+        row.setData(0, Qt.UserRole, change)
+        row.setToolTip(0, escape(name))
+        if self.first is None or (isinstance(self.first.data(0, Qt.UserRole).item, Preset)
+                                  and isinstance(item, CalibrationProfile)):
+            self.first = row
         return row
+
+    def review(self, *_):
+        row = self.tree.currentItem()
+        change = row and row.data(0, Qt.UserRole)
+        self.more.setVisible(bool(change and isinstance(change.item, CalibrationProfile)))
+        self.more.setText("More details ▾" if self.more.isChecked() else "More details ▸")
+        if not change:
+            self.details.clear()
+            return
+        item = change.item
+        more = self.more.isChecked()
+        if change.status == "different" and isinstance(item, CalibrationProfile) and not more:
+            if any(getattr(item, k) != getattr(change.mine, k) for k in ("notes", "configuration", "fingerprint")):
+                self.more.setText("More details · differences ▸")
+        incoming = import_facts(self.other, item, more)
+        current = import_facts(self.settings, change.mine, more) if change.status == "different" else {}
+        # Look up the actual result, including renamed copies and locally retained presets.
+        if self.actions.get(item.profile_id) in ("add", "theirs", "both"):
+            key = self.moved.get(item.profile_id, item.profile_id)
+            saved = next(p for p in self.preview.profiles + self.preview.presets if p.profile_id == key)
+            result = import_facts(self.preview, saved, more)
+            for field in ("Profile", "Preset", "Length"):
+                if result.get(field) != incoming.get(field):
+                    incoming[f"{field} after import"] = result[field] or "None"
+
+        # Escape every library value before adding markup, including notes from downloads.
+        rows = ["<tr><th></th>" + ("<th>Current</th>" if current else "") + "<th>Imported</th></tr>"]
+        for label in dict.fromkeys((*incoming, *current)):
+            values = [incoming.get(label)]
+            if current:
+                values.insert(0, current.get(label))
+            if all(v in (None, "") for v in values):
+                continue
+            color = "#f1be75" if current and values[0] != values[1] else "#e5eaf0"
+            cells = "".join(f'<td style="color:{color}">{escape(str(v)) if v not in (None, "") else "—"}</td>'
+                            for v in values)
+            rows.append(f'<tr><td style="color:#a2aebb">{label}</td>{cells}</tr>')
+        self.details.setHtml('<table width="100%" cellpadding="5">' + "".join(rows) + "</table>")
 
     def set_all(self, *_):
         value = self.all.currentData()
         if value:
             for _, choice in self.different:
-                choice.setCurrentIndex(choice.findData(value))
+                with QSignalBlocker(choice):
+                    choice.setCurrentIndex(choice.findData(value))
+            self.count()
 
     def choices(self):
         chosen = {c.item.profile_id: "add" if row.checkState(0) == Qt.Checked else "skip" for c, row in self.new}
@@ -697,11 +767,24 @@ class ImportDialog(QDialog):
 
     def count(self, *_):
         choices = self.choices()
+        # Checking a whole section can emit multiple notifications for the same selection.
+        if choices == getattr(self, "actions", None):
+            return
         number = sum(act not in ("skip", "mine") for act in choices.values())
         self.go.setText(f"Import {number}" if number else "Import")
-        self.go.setEnabled(bool(number))
+        self.actions = choices
+        self.preview, self.moved = self.settings.plan_merge(self.other, choices)
+        selected = {p.profile_id: choices[p.profile_id] for p in self.other.profiles
+                    if choices.get(p.profile_id) in ("add", "theirs", "both")}
+        if selected != self.selected:
+            self.confirm.setChecked(False)
+        self.selected = selected
+        self.warning.setVisible(bool(selected))
+        self.confirm.setVisible(bool(selected))
+        self.enable_import()
+        self.review()
         # Presets that are not listed because they arrive with their profiles.
-        wanted = {p.preset_id for p in self.other.profiles if choices.get(p.profile_id, "skip") not in ("skip", "mine")}
+        wanted = {p.preset_id for p in self.other.profiles if p.profile_id in selected}
         presets = sum(c.status == "new" and c.item.profile_id in wanted for c in self.changes)
         self.note.setText(
             "Everything in this file is already in your library." if not choices and self.changes else
@@ -709,8 +792,16 @@ class ImportDialog(QDialog):
             f"Includes {presets} linked scale bar preset{'s' * (presets != 1)}." if presets else "")
         self.note.setVisible(bool(self.note.text()))
 
+    def enable_import(self):
+        chosen = any(action in ("add", "theirs", "both") for action in self.actions.values())
+        self.go.setEnabled(chosen and (not self.selected or self.confirm.isChecked()))
+
+    def accept(self):
+        if self.go.isEnabled():
+            super().accept()
+
     def merged(self):
-        return self.settings.merge(self.other, self.choices())
+        return self.preview
 
 
 class OnlineDialog(QDialog):
