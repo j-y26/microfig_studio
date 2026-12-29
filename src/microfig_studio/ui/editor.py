@@ -515,6 +515,7 @@ class ScaleBarEditor(QWidget):
         self.visible_bar.setChecked(True)
         layout.addWidget(self.visible_bar)
         row = QHBoxLayout()
+        self.length_preset = None
         self.length = field("Auto")
         self.length.setToolTip("Clear to suggest a round length from the field width.")
         self.units = choices(["nm", "µm", "mm", "cm"])
@@ -594,7 +595,7 @@ class ScaleBarEditor(QWidget):
         form.addRow("Padding", self.sizes["padding"])
         self.show_size_unit(self.size_unit)
 
-        self.length.textChanged.connect(self.refresh)
+        self.length.textChanged.connect(self.edit_length)
         self.visible_bar.toggled.connect(self.refresh)
         self.units.currentTextChanged.connect(self.change_unit)
         self.reset_button.clicked.connect(self.reset_style)
@@ -612,6 +613,7 @@ class ScaleBarEditor(QWidget):
         # Never propagate a measurement from another acquisition.
         self.info = None
         self.spacing = None
+        self.length_preset = None
         self.length.clear()
         self.visible_bar.setChecked(True)
         for swatches in (self.color, self.back_color):
@@ -619,10 +621,33 @@ class ScaleBarEditor(QWidget):
         self.info = info
         self.refresh()
 
-    def set_spacing(self, spacing: Spacing | None, candidate=None):
+    def set_spacing(self, spacing: Spacing | None, candidate=None, *, pending=None):
         self.spacing = spacing
         self.candidate = candidate
+        if self.length_preset:
+            # A pending profile may explain a fallback, but cannot authorize drawing or export.
+            self.fit_length(pending.spacing if pending else spacing)
         self.refresh()
+
+    def edit_length(self):
+        # A manual length (including clearing to Auto) supersedes the preset for this image.
+        self.length_preset = None
+        self.refresh()
+
+    def fit_length(self, spacing):
+        """Resolve the requested preset independently for each field, including a local preview."""
+        preset = self.length_preset
+        fits = not spacing or not self.info or preset.fits(spacing.x * self.info.width)
+        value = convert_length(preset.length, preset.unit, self.unit)
+        with QSignalBlocker(self.length):
+            self.length.setText(format_length(value) if fits else "")
+        return fits
+
+    def length_warning(self):
+        preset = self.length_preset
+        if preset and not self.length.text():
+            return f"{format_length(preset.length)} {preset.unit} is too wide here, using Auto"
+        return ""
 
     def change_unit(self, unit):
         previous, self.unit = self.unit, unit
@@ -632,7 +657,8 @@ class ScaleBarEditor(QWidget):
             except ValueError:
                 self.refresh()
                 return
-            self.length.setText(format_length(value))
+            with QSignalBlocker(self.length):
+                self.length.setText(format_length(value))
         self.refresh()
 
     def px_per_unit(self, unit):
@@ -690,18 +716,14 @@ class ScaleBarEditor(QWidget):
             self.family.addItem(family)
         self.family.setCurrentIndex(self.family.findText(family))
 
-    def apply_preset(self, preset, spacing=None):
-        """Apply the look and length. Return False if the length is too wide here and became Auto.
-
-        The spacing is the one about to be applied with it, if not the one in use.
-        """
-        spacing = spacing or self.spacing
-        fits = spacing is None or self.info is None or preset.fits(spacing.x * self.info.width)
-        # Clear first so switching units cannot convert the previous length.
-        self.length.clear()
-        self.units.setCurrentText(preset.unit)
-        if fits and preset.length is not None:
-            self.length.setText(format_length(preset.length))
+    def apply_preset(self, preset, spacing=None, *, sample=False):
+        """A preset editor sample scales to any length. Real images use their own field width."""
+        with QSignalBlocker(self.units), QSignalBlocker(self.length):
+            self.units.setCurrentText(preset.unit)
+            self.unit = preset.unit
+            self.length.setText(format_length(preset.length) if preset.length is not None else "")
+        self.length_preset = preset if preset.length is not None and not sample else None
+        fits = not self.length_preset or self.fit_length(spacing or self.spacing)
         self.apply_style(preset.style)
         return fits
 
@@ -789,7 +811,8 @@ class ScaleBarEditor(QWidget):
                 message += "\nNon-square pixels. Bar uses the width."
         except (ValueError, OverflowError, MemoryError) as error:
             message = str(error) or "Not enough memory for this annotation."
-        self.message.setText(message)
-        warning = self.annotation is None or self.annotation.geometry.target_px < 1
+        fallback = self.length_warning()
+        self.message.setText(f"{fallback}\n{message}" if fallback else message)
+        warning = fallback or self.annotation is None or self.annotation.geometry.target_px < 1
         self.message.setStyleSheet("color: #f1be75;" if warning else "color: #73e3cc;")
         self.changed.emit()

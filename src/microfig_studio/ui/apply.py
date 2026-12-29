@@ -32,7 +32,10 @@ def size_text(spacing):
 
 
 def length_text(edits):
-    return f"{edits.length} {edits.unit}" if edits.length.strip() else "auto"
+    if edits.length.strip():
+        return f"{edits.length} {edits.unit}"
+    preset = edits.length_preset
+    return f"auto ({format_length(preset.length)} {preset.unit} too wide)" if preset else "auto"
 
 
 def mismatch(source, target, *, check_profile=True):
@@ -54,7 +57,7 @@ def changes(workspace, source, targets, *, size, length, look):
         if look:
             updated = replace(updated, style=edits.style)
         if length:
-            updated = replace(updated, length=edits.length, unit=edits.unit)
+            updated = replace(updated, length=edits.length, unit=edits.unit, length_preset=edits.length_preset)
         if spacing:
             kept = mismatch(source, entry)
             if not kept:
@@ -81,7 +84,7 @@ def changes(workspace, source, targets, *, size, length, look):
             if trial.spacing is None:
                 caution = True
                 parts.append("confirm on that image")
-        if length and length_text(entry.edits) != length_text(after):
+        if length_text(entry.edits) != length_text(after):
             parts.append(f"bar {length_text(entry.edits)} → {length_text(after)}")
         if look and entry.edits.style != after.style:
             parts.append("appearance")

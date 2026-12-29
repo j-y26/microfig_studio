@@ -8,7 +8,8 @@ import tifffile as tif
 from PySide6.QtCore import Qt
 
 from microfig_studio.calibration import Spacing
-from microfig_studio.profiles import Settings
+from microfig_studio.profiles import Preset, Settings
+from microfig_studio.rendering import Style
 from microfig_studio.ui.apply import ApplyDialog, changes
 from test_matching import saved, write_camera, write_tag
 from test_metadata import write_ome
@@ -315,3 +316,15 @@ def test_target_file_suggesting_another_size_is_flagged(window, tmp_path):
     dialog = ApplyDialog(w, w.current, w.entries[1:])
     dialog.size.click()
     assert [dialog.rows.topLevelItem(i).checkState(0) for i in range(2)] == [Qt.Unchecked, Qt.Checked]
+
+
+def test_batch_preview_resolves_each_preset_length(window, three):
+    pick(three, 1)
+    window.calibration.x.setText("0.1")
+    window.calibration.apply_button.click()
+    pick(three, 0)
+    window.editor.apply_preset(Preset("Fixed", Style(), 20))
+    narrow, unknown = plan(three, length=True)
+    assert "20 µm too wide" in narrow.text and not narrow.edits.length and not narrow.problem
+    assert unknown.edits.length == "20" and not unknown.problem
+    assert not three.entries[1].edits.length_preset  # Planning leaves the target untouched.

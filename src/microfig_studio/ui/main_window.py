@@ -290,10 +290,10 @@ class MainWindow(QMainWindow):
         appearance = self.editor.layout()
         appearance.insertLayout(appearance.indexOf(self.editor.main), self.preset_buttons())
         self.calibration.spacing_changed.connect(
-            lambda spacing: self.editor.set_spacing(spacing, self.calibration.candidate))
+            lambda spacing: self.editor.set_spacing(spacing, self.calibration.candidate, pending=self.calibration.pending))
         self.calibration.spacing_changed.connect(self.show_profile)
         self.calibration.apply_requested.connect(self.workspace.apply_calibration)
-        self.editor.length.textChanged.connect(self.show_length)
+        self.editor.changed.connect(self.show_length)
         self.calibration.next_button.clicked.connect(self.edit_bar)
         self.editor.calibrate.clicked.connect(self.edit_calibration)
         self.editor.hide()
@@ -606,14 +606,7 @@ class MainWindow(QMainWindow):
         self.show_length()
 
     def show_length(self, *_):
-        """Explain an automatic length where the preset of the profile has a fixed one."""
-        panel, text = self.calibration, ""
-        candidate = panel.pending or panel.candidate
-        if self.image is not None and panel.profile and candidate and not self.editor.length.text().strip():
-            preset = self.settings.preset(panel.profile)
-            if preset and not preset.fits(candidate.spacing.x * self.image.info.width):
-                text = f"{format_length(preset.length)} {preset.unit} is too wide here, using Auto"
-        self.card.show_length(text)
+        self.card.show_length(self.editor.length_warning())
 
     def choose_profile(self, profile):
         self.use_profile(profile, profile.for_image(self.image.info, history="unchanged"),

@@ -14,6 +14,7 @@ from ..calibration import Calibration, CalibrationProfile, Candidate, Spacing
 from ..image_io import file_digest, load_image
 from ..matching import close, contradictions, differences, find, offers
 from ..models import ImageInfo
+from ..profiles import Preset
 from ..rendering import Annotation, Style
 from ..shots import copy_size, follow, group, links, member_name, shot_name
 from .apply import ApplyDialog, mismatch
@@ -44,17 +45,19 @@ class Edits:
     pixel_unit: str = "µm/px"
     review_ome: bool = False
     manual_draft: bool = False
+    length_preset: Preset | None = None  # Keep the requested length even while this image uses Auto
 
     @classmethod
     def read(cls, panel, bar):
         return cls(bar.style_settings(), bar.length.text(), bar.unit, bar.visible_bar.isChecked(),
                    panel.profile, panel.pending or panel.candidate, bool(panel.pending),
                    panel.x.text(), panel.y.text(), panel.non_square.isChecked(), panel.units.currentText(),
-                   panel.reviewing_ome, panel.manual_draft)
+                   panel.reviewing_ome, panel.manual_draft, bar.length_preset)
 
     def restore(self, panel, bar):
         bar.units.setCurrentText(self.unit)
         bar.length.setText(self.length)
+        bar.length_preset = self.length_preset
         bar.visible_bar.setChecked(self.visible)
         bar.apply_style(self.style)
         panel.units.setCurrentText(self.pixel_unit)
@@ -203,7 +206,7 @@ class Workspace(QWidget):
             widget.setParent(self)
             widget.hide()
         self.panel.spacing_changed.connect(
-            lambda size: self.bar.set_spacing(size, self.panel.candidate))
+            lambda size: self.bar.set_spacing(size, self.panel.candidate, pending=self.panel.pending))
         self.update_actions()
 
     @property

@@ -91,3 +91,31 @@ def test_new_preset_only_asks_for_a_name(window):
     dialog.name.setText("New")
     dialog.store()
     assert [p.name for p in window.settings.presets] == ["New"]
+
+
+def test_partial_edit_preserves_other_dimensions(window, look):
+    dialog = PresetDialog(window, look)
+    assert dialog.editor.sizes["thickness"].value() != look.style.thickness
+    dialog.editor.sizes["margin_x"].setValue(3)
+    dialog.store()
+    assert window.settings.presets == (replace(look, style=replace(look.style, margin_x=3)),)
+
+
+@pytest.mark.parametrize("length", ["", "25000"])
+def test_copy_image_keeps_name_and_identity(window, look, paths, length):
+    assert not PresetDialog(window, look).copy_button.isEnabled()
+    write_tag(paths[0], 0.2)
+    assert window.open_path(paths[0])
+    window.editor.units.setCurrentText("nm")
+    window.editor.length.setText(length)
+    window.editor.sizes["thickness"].setValue(2)
+    before = window.workspace.current.edits
+    dialog = PresetDialog(window, look)
+    dialog.name.setText("Copied")
+    dialog.copy_button.click()
+    assert dialog.editor.annotation and dialog.editor.length.text() == length
+    assert window.settings.presets == (look,)
+    dialog.store()
+    assert window.settings.presets == (replace(look, name="Copied", style=before.style,
+                                               length=float(length) if length else None, unit="nm"),)
+    assert window.workspace.current.edits == before

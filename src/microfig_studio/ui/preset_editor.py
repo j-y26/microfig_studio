@@ -6,13 +6,14 @@ from pathlib import Path
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QImage, QPainter
 from PySide6.QtWidgets import (
-    QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QScrollArea, QSizePolicy,
+    QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QSizePolicy,
     QVBoxLayout, QWidget,
 )
 
 from ..calibration import Spacing, convert_length
 from ..models import ImageInfo
 from ..profiles import Preset
+from ..rendering import LENGTHS
 from .editor import ScaleBarEditor, number
 from .theme import fix, px
 
@@ -78,6 +79,11 @@ class PresetDialog(QDialog):
         row.addWidget(QLabel("Name"))
         self.name = QLineEdit(preset.name)
         row.addWidget(self.name, 1)
+        self.copy_button = QPushButton("Copy from open image", objectName="action")
+        self.copy_button.setEnabled(window.image is not None)
+        self.copy_button.setAutoDefault(False)
+        self.copy_button.clicked.connect(self.copy_image)
+        row.addWidget(self.copy_button)
         layout.addLayout(row)
 
         body = QHBoxLayout()
@@ -105,14 +111,26 @@ class PresetDialog(QDialog):
         body.addLayout(side, 1)
 
         self.editor.reset_image(SAMPLE)
-        self.editor.apply_preset(preset)
+        self.editor.apply_preset(preset, sample=True)
         self.editor.changed.connect(self.draw)
         self.draw()
+        self.original = preset
         self.opened = current_preset(self.editor, "")
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.store)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+
+    def copy_image(self):
+        """Copy into the preview only. The sample's previous field must not limit the new length."""
+        try:
+            source = current_preset(self.window.editor, self.item.name)
+        except ValueError as error:
+            QMessageBox.warning(self, "Cannot copy scale bar", str(error))
+            return
+        self.editor.apply_preset(source, sample=True)
+        self.original = source
+        self.opened = current_preset(self.editor, "")
 
     def draw(self):
         """Fit the sample field to the length, so the bar always spans a fifth of it."""
@@ -134,10 +152,15 @@ class PresetDialog(QDialog):
         name = self.name.text().strip()
         if not name:
             raise ValueError("Enter a name.")
-        shown, old = current_preset(self.editor, name), self.item
-        style = old.style if shown.style == self.opened.style else shown.style
+        shown, old = current_preset(self.editor, name), self.original
+        # Spin boxes round independently. A change of size units converts every dimension together.
+        changes = {k: value for k, value in vars(shown.style).items()
+                   if value != getattr(self.opened.style, k)
+                   or (k in LENGTHS and shown.style.sizing != self.opened.style.sizing)}
+        style = replace(old.style, **changes)
         same = (shown.length, shown.unit) == (self.opened.length, self.opened.unit)
-        return replace(old, name=name, style=style, **{} if same else {"length": shown.length, "unit": shown.unit})
+        return replace(self.item, name=name, style=style, length=old.length if same else shown.length,
+                       unit=old.unit if same else shown.unit)
 
     def store(self):
         try:

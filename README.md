@@ -307,10 +307,14 @@ and **Presets…** open the same window.
 - **Delete…** always asks. Open images keep their pixel size, and profiles that used a deleted
   preset stay without one.
 - **Scale bar presets** holds the looks. A preset without a length suggests one for each image.
-  A fixed length wider than half of an image becomes Auto there, and the app says so. A length you type yourself stays.
+  If a preset length exceeds half the field width, the image uses Auto and shows a warning.
+  Each image checks the length when calibration becomes available or changes. A wider field
+  can restore the preset length. Typing a length or clearing it to Auto ends this behavior.
   Presets never change the pixel size. **+ New** saves the scale bar on screen under a name.
-  **Edit…** changes the name, length and look beside a preview on a plain sample image. Images
-  already open keep their look until you apply the preset again.
+  **Edit…** changes the name, length and look beside a sample preview. **Copy from open image**
+  loads the current bar appearance, unit and length (including Auto) into that preview.
+  The preset keeps its name. Save to update the library. Open images keep their look
+  until you apply the preset again.
 - **Library → Export selected…** writes profiles exactly as saved, with their presets, to share. **Export all…**
   includes notes. No local folders or image data are included. **Export this collection…** (or microscope)
   writes everything in the group open on the left.

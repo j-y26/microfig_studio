@@ -57,6 +57,9 @@ def member_name(stem, name):
 # Edits are compared and copied in parts, so a member can differ in one and still share the others.
 
 def length_key(edits):
+    # A local fallback to Auto is not an edit to the length requested for the shot.
+    if edits.length_preset:
+        return edits.length_preset.length, edits.length_preset.unit, edits.unit
     return (edits.length, edits.unit) if edits.length.strip() else None
 
 
@@ -97,5 +100,5 @@ def follow(source, target, linked):
         names += [n for n in LENGTHS if n in linked]
     target = replace(target, style=replace(b, **{n: getattr(a, n) for n in names}))
     if "length" in linked and length_key(source) != length_key(target):
-        target = replace(target, length=source.length, unit=source.unit)
+        target = replace(target, length=source.length, unit=source.unit, length_preset=source.length_preset)
     return target

@@ -656,3 +656,36 @@ def test_automatic_profile_uses_corroborating_ome_sampling(window, tmp_path):
     assert a.shot and a.shot is b.shot
     assert a.edits.profile == b.edits.profile == profile
     assert a.ready and b.ready
+
+
+def test_late_calibration_fits_preset_per_image(window, shot):
+    a, b, c, _ = shot.entries
+    shot.select(a)
+    window.editor.apply_preset(Preset("Fixed", Style(), 20))
+    assert all(e.edits.length == "20" for e in (a, b, c))
+    window.calibration.x.setText("0.1")  # 25.6 µm field, still a local draft
+    assert not a.edits.length and "too wide" in window.editor.message.text()
+    assert b.edits.length == c.edits.length == "20"
+    window.calibration.apply_button.click()
+    assert all(e.ready and not e.edits.length for e in (a, b, c))
+    shot.select(b)
+    assert "20 µm is too wide" in window.card.length_note.text()
+    window.calibration.linked_images.setChecked(False)
+    window.calibration.x.setText("0.2")
+    window.calibration.apply_button.click()
+    assert b.edits.length == "20" and not a.edits.length and not c.edits.length
+
+
+def test_late_ome_preserves_typed_length(window, tmp_path):
+    path = tmp_path / "sample.tif"
+    write_ome(path, 'PhysicalSizeX="0.1" PhysicalSizeY="0.1"')
+    assert window.open_path(path)
+    window.editor.apply_preset(Preset("Fixed", Style(), 40))
+    window.editor.units.setCurrentText("nm")
+    assert window.editor.length.text() == "40000"
+    window.calibration.apply_button.click()
+    assert not window.editor.length.text() and "too wide" in window.editor.message.text()
+    window.editor.length.setText("60000")
+    window.workspace.reload(window.workspace.current)
+    assert window.editor.length.text() == "60000"
+    assert "exceeds" in window.editor.message.text() and not window.workspace.current.ready
