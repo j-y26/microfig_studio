@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import re
 
 from .calibration import Spacing, convert_length
+from .image_io import path_key
 from .models import ImageInfo
 from .rendering import format_length
 
@@ -54,13 +55,13 @@ def output_name(pattern: str, info: ImageInfo, bar_um: float, unit: str, objecti
 
 def unique(names: list[str]) -> list[str]:
     """Number repeated names, ignoring case as Windows and macOS do."""
-    taken = {name.casefold() for name in names}
+    taken = {path_key(name) for name in names}
     used, result = set(), []
     for name in names:
         choice, number = name, 2
-        while choice.casefold() in used or (choice != name and choice.casefold() in taken):
+        while path_key(choice) in used or (choice != name and path_key(choice) in taken):
             choice = f"{name}_{number}"
             number += 1
-        used.add(choice.casefold())
+        used.add(path_key(choice))
         result.append(choice)
     return result

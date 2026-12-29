@@ -556,3 +556,85 @@ def test_drive_without_hard_links(paths, gradient, monkeypatch):
     with pytest.raises(FileExistsError):
         save_tiff(load_image(source), output)
     assert list(output.parent.iterdir()) == [output]
+
+
+def test_exclusive_copy_failure_reports_incomplete_path(paths, monkeypatch):
+    import os
+    import shutil
+    source, output = paths
+    tif.imwrite(source, np.ones((8, 16), "u1"))
+
+    def unsupported(*args):
+        raise OSError("No hard links")
+
+    def full(reader, writer):
+        writer.write(b"partial")
+        raise OSError("Disk full")
+
+    monkeypatch.setattr(os, "link", unsupported)
+    monkeypatch.setattr(shutil, "copyfileobj", full)
+    with pytest.raises(OSError, match="Disk full") as failure:
+        save_tiff(load_image(source), output)
+    assert output.read_bytes() == b"partial"
+    assert any("incomplete" in note and str(output) in note for note in failure.value.__notes__)
+
+
+def test_linked_destination_cannot_replace_another_image(paths):
+    source, output = paths
+    tif.imwrite(source, np.ones((8, 16), "u1"))
+    original = source.read_bytes()
+    try:
+        output.hardlink_to(source)
+    except OSError:
+        pytest.skip("Hard links unavailable")
+    with pytest.raises(ImageError, match="original"):
+        save_tiff(load_image(source), output, overwrite=True)
+    assert source.read_bytes() == output.read_bytes() == original
+
+
+def test_changed_source_during_verification_blocks_publication(paths, monkeypatch):
+    source, output = paths
+    tif.imwrite(source, np.ones((8, 16), "u1"))
+    image = load_image(source)
+    output.write_bytes(b"previous export")
+    write = tif.imwrite
+
+    def change_source(*args, **kwargs):
+        write(*args, **kwargs)
+        write(source, np.zeros((8, 16), "u1"))
+
+    monkeypatch.setattr(tif, "imwrite", change_source)
+    with pytest.raises(ImageError, match="changed on disk"):
+        save_tiff(image, output, overwrite=True)
+    assert output.read_bytes() == b"previous export"
+
+
+def test_destination_edited_during_verification_is_preserved(paths, monkeypatch):
+    source, output = paths
+    tif.imwrite(source, np.ones((8, 16), "u1"))
+    image = load_image(source)
+    output.write_bytes(b"old")
+    write = tif.imwrite
+
+    def edit_destination(*args, **kwargs):
+        write(*args, **kwargs)
+        output.write_bytes(b"new")
+
+    monkeypatch.setattr(tif, "imwrite", edit_destination)
+    with pytest.raises(ImageError, match="Destination changed"):
+        save_tiff(image, output, overwrite=True)
+    assert output.read_bytes() == b"new"
+
+
+def test_symlink_to_unrelated_file_is_refused(paths):
+    source, output = paths
+    tif.imwrite(source, np.ones((8, 16), "u1"))
+    other = output.with_name("unrelated.tif")
+    other.write_bytes(b"unrelated")
+    try:
+        output.symlink_to(other)
+    except OSError:
+        pytest.skip("Symbolic links unavailable")
+    with pytest.raises(ImageError, match="linked"):
+        save_tiff(load_image(source), output, overwrite=True)
+    assert output.is_symlink() and other.read_bytes() == b"unrelated"

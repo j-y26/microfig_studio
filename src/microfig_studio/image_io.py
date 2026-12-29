@@ -1,9 +1,14 @@
 """Read single-plane TIFFs and publish verified copies. Never replace an original."""
 
+import hashlib
 import os
+import shutil
+import stat
+import unicodedata
 import re
 import sys
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
 from struct import error as StructError, unpack
@@ -261,10 +266,23 @@ def _inspect(tiff: tif.TiffFile, path: Path) -> ImageInfo:
     )
 
 
+def file_digest(path: Path) -> bytes:
+    """Hash the complete file in bounded chunks, including its acquisition metadata."""
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").digest()
+
+
 def _read(path: Path, *, decode: bool) -> ImageInfo | Image:
     """Inspect and optionally decode from the same open file."""
     try:
-        with tif.TiffFile(path, _multifile=False) as tiff:
+        with ExitStack() as stack:
+            stream = stack.enter_context(path.open("rb"))
+            # Hash the same open handle on both sides of decoding. Reopening by
+            # name here could associate a replacement file with the old pixels.
+            if decode:
+                digest = hashlib.file_digest(stream, "sha256").digest()
+                stream.seek(0)
+            tiff = stack.enter_context(tif.TiffFile(stream, _multifile=False))
             info = _inspect(tiff, path)
             if not decode:
                 return info
@@ -272,7 +290,11 @@ def _read(path: Path, *, decode: bool) -> ImageInfo | Image:
                 raise ImageError(info.unsupported_reason)
             page = tiff.pages[0]
             pixels = _decode(page)
-            return Image(info, pixels, page.tags.valueof(34675))
+            image = Image(info, pixels, page.tags.valueof(34675), digest)
+            stream.seek(0)
+            if hashlib.file_digest(stream, "sha256").digest() != digest or not os.path.samefile(stream.fileno(), path):
+                raise ImageError("The file changed on disk while reading. Open it again.")
+            return image
     except (ImageError, FileNotFoundError, PermissionError):
         raise
     # Compression codecs report damaged data as RuntimeError.
@@ -298,43 +320,120 @@ def is_original(target: Path, originals) -> bool:
                 return True
         except OSError:
             pass
-        if str(target).casefold() == str(path).casefold():
+        if path_key(target) == path_key(path):
             return True
     return False
 
 
-@contextmanager
-def verified_output(info: ImageInfo, target: Path, *, overwrite: bool = False, protected=()):
-    """Publish only after the caller writes and verifies the temporary file."""
-    folder = target.parent.resolve(strict=True)
-    target = folder / target.name
-    if is_original(target, (info.path, *protected)):
-        raise ImageError(f"{target.name} is an original image. Choose another name.")
-    if not overwrite and (target.exists() or target.is_symlink()):
-        raise FileExistsError(target)
+def path_key(path):
+    """Treat canonical Unicode spellings and case variants as potential aliases."""
+    return unicodedata.normalize("NFC", str(path).casefold())
 
-    # Close before reopening on Windows. Only the temporary file we created
-    # is cleaned up by the context manager, including after a failed write.
-    with NamedTemporaryFile(dir=folder, suffix=target.suffix, delete_on_close=False) as temp:
-        temp.close()
-        yield temp.name
-        if overwrite:
-            os.replace(temp.name, target)
+
+@dataclass(frozen=True)
+class Destination:
+    """An existing file approved for replacement, or a name reserved for exclusive creation."""
+    path: Path
+    folder_id: tuple
+    identity: tuple | None
+
+    @classmethod
+    def inspect(cls, path):
+        path = Path(path).absolute()
+        folder = path.parent.resolve(strict=True)
+        directory = folder.stat()
+        folder_id = (folder, directory.st_dev, directory.st_ino)
+        try:
+            before = path.lstat()
+        except FileNotFoundError:
+            return cls(path, folder_id, None)
+        if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
+            raise ImageError(f"Choose another destination. This path is linked or is not a regular file: {path}")
+        digest = file_digest(path)
+        after = path.lstat()
+        # Reading can change access time. Compare only file identity and write-related fields.
+        if (not os.path.samestat(before, after) or before.st_size != after.st_size
+                or before.st_mtime_ns != after.st_mtime_ns or before.st_ctime_ns != after.st_ctime_ns):
+            raise ImageError(f"Destination changed while checking it: {path}")
+        return cls(path, folder_id, (before.st_dev, before.st_ino, before.st_size,
+                                     before.st_mtime_ns, before.st_ctime_ns, digest))
+
+    def check(self, protected):
+        if is_original(self.path, protected):
+            raise ImageError(f"{self.path} is an original image. Choose another name.")
+        current = Destination.inspect(self.path)
+        if self.identity is None and current.identity is not None:
+            raise FileExistsError(self.path)
+        if current != self:
+            raise ImageError(f"Destination changed. Review it before exporting again: {self.path}")
+
+    def publish(self, temporary):
+        if self.identity is not None:
+            os.replace(temporary, self.path)
             return
         try:
-            # A hard link publishes the complete file atomically and refuses an
-            # existing name even if another process created it during verification.
-            os.link(temp.name, target)
+            os.link(temporary, self.path)
         except FileExistsError:
             raise
         except OSError:
-            # Some USB and network drives have no hard links. Reserve the name first.
-            target.open("xb").close()
+            # Drives without hard links still support exclusive creation. Write
+            # through that handle, never replace or unlink a later arrival by name.
+            output = self.path.open("xb")
             try:
-                os.replace(temp.name, target)
-            except OSError:
-                target.unlink()
+                with output:
+                    with open(temporary, "rb") as source:
+                        shutil.copyfileobj(source, output)
+                    output.flush()
+                    if not os.path.samefile(output.fileno(), self.path):
+                        raise ImageError("Destination moved during export.")
+                if file_digest(self.path) != file_digest(Path(temporary)):
+                    raise ImageError("Destination differs from the verified file.")
+            except (OSError, ImageError, MemoryError) as error:
+                error.add_note(f"An incomplete file may remain at {self.path}")
                 raise
+
+
+@contextmanager
+def verified_outputs(info, paths, *, protected=(), destinations=None, overwrite=False, digest=None):
+    """Stage the complete set before publishing. Each replacement has its own identity."""
+    originals = (info.path, *protected)
+    paths = tuple(Path(path).absolute() for path in paths)
+    for path in paths:
+        if is_original(path, originals):
+            raise ImageError(f"{path} is an original image. Choose another name.")
+    if destinations is None:
+        # Direct library calls approve only files present at call time.
+        destinations = tuple(Destination.inspect(path) for path in paths)
+        for item in destinations:
+            if item.identity is not None and not overwrite:
+                raise FileExistsError(item.path)
+    if tuple(item.path for item in destinations) != paths:
+        raise ImageError("The export paths differ from the approved destinations.")
+    with ExitStack() as stack:
+        temporary = []
+        for item in destinations:
+            item.check(originals)
+            temp = stack.enter_context(NamedTemporaryFile(dir=item.path.parent, suffix=item.path.suffix,
+                                                          delete_on_close=False))
+            temp.close()  # Windows needs a closed file before the encoders can reopen it.
+            temporary.append(temp.name)
+        yield temporary
+        if digest is not None and file_digest(info.path) != digest:
+            raise ImageError("The file changed on disk. Open it again before exporting.")
+        # Check the companions first, then the first file immediately before publication.
+        for item in destinations[1:]:
+            item.check(originals)
+        saved = []
+        try:
+            for item, staged in zip(destinations, temporary):
+                item.check(originals)
+                item.publish(staged)
+                saved.append(item.path)
+        except (OSError, ImageError, MemoryError) as error:
+            for path in saved:
+                error.add_note(f"Already saved: {path}")
+            error.add_note(f"Failed to publish: {item.path}")
+            raise
 
 
 def save_tiff(image: Image, output_path: str | Path, *, compression: str = "none",
@@ -342,6 +441,14 @@ def save_tiff(image: Image, output_path: str | Path, *, compression: str = "none
     """Write a lossless copy to an existing directory. Originals are always refused."""
     info = image.info
     target = Path(output_path).absolute()
+    validate_tiff(image, target, compression)
+    with verified_outputs(info, [target], overwrite=overwrite, protected=protected, digest=image.digest) as staged:
+        write_tiff(image, staged[0], compression)
+    return target
+
+
+def validate_tiff(image, target, compression):
+    info = image.info
     if target.suffix.lower() not in (".tif", ".tiff"):
         raise ImageError("Choose a .tif or .tiff destination.")
     if compression not in COMPRESSION:
@@ -350,18 +457,20 @@ def save_tiff(image: Image, output_path: str | Path, *, compression: str = "none
     if not info.supported or image.pixels.shape != shape or image.pixels.dtype != info.dtype:
         raise ImageError("Image layout or sample depth differs from the supported source.")
 
-    with verified_output(info, target, overwrite=overwrite, protected=protected) as temporary:
-        tif.imwrite(
-            temporary, image.pixels, photometric=info.photometric,
-            resolution=info.resolution, resolutionunit=info.resolution_unit,
-            iccprofile=image.icc_profile, metadata=None, compression=COMPRESSION[compression],
-        )
-        check = load_image(temporary)
-        if (check.pixels.dtype != image.pixels.dtype
-                or not np.array_equal(check.pixels, image.pixels)
-                or check.info.photometric != info.photometric
-                or check.info.resolution_unit != info.resolution_unit
-                or (info.resolution and check.info.resolution != info.resolution)
-                or check.icc_profile != image.icc_profile):
-            raise ImageError("TIFF verification failed. No output published.")
-    return target
+
+def write_tiff(image, temporary, compression):
+    """Encode and read back a staged TIFF before it becomes visible at the requested path."""
+    info = image.info
+    tif.imwrite(
+        temporary, image.pixels, photometric=info.photometric,
+        resolution=info.resolution, resolutionunit=info.resolution_unit,
+        iccprofile=image.icc_profile, metadata=None, compression=COMPRESSION[compression],
+    )
+    check = load_image(temporary)
+    if (check.pixels.dtype != image.pixels.dtype
+            or not np.array_equal(check.pixels, image.pixels)
+            or check.info.photometric != info.photometric
+            or check.info.resolution_unit != info.resolution_unit
+            or (info.resolution and check.info.resolution != info.resolution)
+            or check.icc_profile != image.icc_profile):
+        raise ImageError("TIFF verification failed. No output published.")

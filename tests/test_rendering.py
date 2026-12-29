@@ -182,6 +182,21 @@ def test_png_verification_failure(paths, gradient, monkeypatch):
     assert not list(output.parent.iterdir())
 
 
+def test_failed_overlay_verification_preserves_both_files(paths, gradient, monkeypatch):
+    source, target = paths
+    tif.imwrite(source, gradient)
+    image = load_image(source)
+    patch = render(calibration(image), 2)
+    png = target.with_name(target.stem + "_overlay.png")
+    target.write_bytes(b"prior TIFF")
+    png.write_bytes(b"prior PNG")
+    monkeypatch.setattr(QImage, "save", lambda *_: True)
+    with pytest.raises(ImageError, match="PNG verification"):
+        export(image, patch, target, overlay=True, overwrite=True)
+    assert target.read_bytes() == b"prior TIFF" and png.read_bytes() == b"prior PNG"
+    assert set(target.parent.iterdir()) == {target, png}
+
+
 def test_invisible_elements_do_not_change_geometry(paths, gradient):
     source, _ = paths
     tif.imwrite(source, gradient)

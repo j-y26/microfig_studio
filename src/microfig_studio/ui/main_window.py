@@ -539,7 +539,7 @@ class MainWindow(QMainWindow):
             entry.check()
             if image is None:
                 image = load_image(path)
-                entry.check()
+                entry.check(image)
             # Show 16-bit files at the camera's bit depth, so 12- or 14-bit data
             # is visible and images from one camera share a range. A kept
             # range overrides this to compare a series with custom limits.

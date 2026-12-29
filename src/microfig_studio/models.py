@@ -47,3 +47,4 @@ class Image:
     info: ImageInfo
     pixels: NDArray[np.uint8 | np.uint16]
     icc_profile: bytes | None = field(default=None, repr=False)
+    digest: bytes | None = field(default=None, repr=False)

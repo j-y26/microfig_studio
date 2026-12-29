@@ -11,6 +11,10 @@ from microfig_studio.image_io import inspect_image
 from microfig_studio.naming import DEFAULT, clean, output_name, unique
 
 
+def test_equivalent_unicode_names_are_numbered():
+    assert unique(["Café", "CAFE\u0301", "Café_2"]) == ["Café", "CAFE\u0301_3", "Café_2"]
+
+
 @pytest.fixture
 def info(tmp_path):
     path = tmp_path / "20X_Merged.tif"

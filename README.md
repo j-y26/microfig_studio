@@ -176,8 +176,13 @@ One window covers one or many images. Nothing is written until you confirm it.
 - **Name** starts as `<original>_scaled_<bar length>`, such as `20X_Merged_scaled_50um.tif`.
   Type another, or double-click a name in the list. **Name pattern** changes the default and
   also accepts `{objective}` and `{pixel}`. Equal names in one folder are numbered.
-- **Folder** is the original's own folder unless you choose another. If a file already exists,
-  choose **Overwrite** or **Skip**, once or for all. An open original can never be overwritten.
+- **Folder** starts beside the original. Choose a separate export folder when keeping
+  derivatives apart from source images. MicroFig protects open originals and refuses
+  linked destinations. Check the names of closed images before allowing replacement.
+- **Skip** is the default for existing files. **Overwrite** applies only to the paths
+  shown for that image. For multiple conflicts, expand **Show Details** to review the full
+  list before applying one decision to all. Skipping an image skips its TIFF and overlay together.
+  A new or changed destination requires another review.
 - **TIFF** is LZW (default), ZIP or uncompressed. All three keep every pixel value. ZIP is usually the
   smallest, and LZW can make 16-bit images larger.
 - **Also save the scale bar alone** adds a transparent PNG named `…_overlay.png`.
@@ -188,8 +193,12 @@ One window covers one or many images. Nothing is written until you confirm it.
   file, or **calibrated manually** when you typed it.
 - Images that are not ready are listed with the reason. Untick any you want to leave out.
 
-Files are written and verified one at a time. If one fails, the others continue and the reason
-is shown. Stopping keeps the finished files. Your folder, format and pattern are remembered.
+MicroFig checks the original against the SHA-256 digest recorded when it opened.
+Reopen a changed source and review its calibration before exporting. For each image,
+MicroFig verifies the TIFF and any requested PNG before publishing either file.
+If publication fails partway through, the report lists files already saved and the failed
+path. Review those paths before retrying. The image stays unexported. Other images
+continue, and stopping keeps finished files. Your folder, format and pattern are remembered.
 
 ## Calibration evidence
 
@@ -415,7 +424,8 @@ tiff, png = export(image, annotation, "exports/sample_scaled_50um.tif", overlay=
 
 - `export` returns the saved paths. Without `overlay=True` it writes only the TIFF.
   Set `compression` to `"none"`, `"lzw"` or `"zip"`. An existing file raises
-  `FileExistsError` unless you pass `overwrite=True`. Each file is verified independently.
+  `FileExistsError` unless you pass `overwrite=True`. This approves existing files identified
+  at the start of that call. The GUI supplies the specific destinations reviewed in its dialog.
 - Without a style, `render` draws a white, unlabeled, bottom-right bar. Other presets include
   `PUBLICATION_BLACK` and `LABELED_WHITE`. Labels show the requested length.
   The bar keeps its corner margin. A label is centred over the bar, moving
@@ -467,6 +477,8 @@ resolution fractions are compared exactly. A unique exact profile match can appl
 the pixel size in the inspector or by applying it from another open image. Descriptions, acquisition metadata and private
 tags are omitted. Keep original files for calibration and analysis.
 
-The writer never replaces the original of the image being saved, whatever
-the target path looks like. Each file is written under a temporary name and
-verified first, so a failed export leaves an existing file as it was.
+The writer checks for paths pointing to the original and verifies staged files before
+publication. Each destination is checked again immediately before writing. TIFF and PNG
+are separate filesystem operations. On drives without hard links, MicroFig creates a
+new file exclusively and copies the verified bytes. An interrupted copy can leave a partial
+file, which the error report identifies.

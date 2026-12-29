@@ -1,6 +1,7 @@
 """One dialog exports one or many images. Everything is written to temporary folders."""
 
 import json
+import os
 
 import numpy as np
 import pytest
@@ -194,6 +195,93 @@ def test_existing_overlay_also_asks(ready, tmp_path, monkeypatch):
     dialog.accept()
     assert len(asked) == 1 and png.read_bytes() == b"old"
     assert not (tmp_path / "one" / "a_scaled_5um.tif").exists()
+
+
+@pytest.mark.parametrize("existing_png", [True, False])
+def test_approval_excludes_new_sibling_path(ready, monkeypatch, existing_png):
+    dialog = ExportDialog(ready)
+    dialog.overlay.setChecked(True)
+    tiff, png = dialog.ready()[0].paths(True)
+    old, late = (png, tiff) if existing_png else (tiff, png)
+    old.write_bytes(b"old")
+    reports = []
+
+    def approve(output, remaining):
+        assert output.existing(True) == [old]
+        late.write_bytes(b"late arrival")
+        return "overwrite", True
+
+    monkeypatch.setattr(dialog, "ask_existing", approve)
+    monkeypatch.setattr("microfig_studio.ui.export.report_dialog", lambda *args: reports.extend(args[-1]))
+    dialog.accept()
+    assert old.read_bytes() == b"old" and late.read_bytes() == b"late arrival"
+    assert ready.current.changed and ready.current.result == "Failed"
+    assert str(late) in reports[0]
+
+
+def test_overwrite_all_rechecks_each_approved_file(ready, monkeypatch):
+    dialog = all_images(ready)
+    first, second, late = [o.target for o in dialog.ready()]
+    first.write_bytes(b"first")
+    second.write_bytes(b"second")
+    reports = []
+
+    def approve(output, remaining):
+        assert dialog.conflicts == [first, second] and remaining == 2
+        second.write_bytes(b"edited")
+        late.write_bytes(b"new")
+        return "overwrite", True
+
+    monkeypatch.setattr(dialog, "ask_existing", approve)
+    monkeypatch.setattr("microfig_studio.ui.export.report_dialog", lambda *args: reports.extend(args[-1]))
+    dialog.accept()
+    assert tif.imread(first).shape == (128, 256)
+    assert second.read_bytes() == b"edited" and late.read_bytes() == b"new"
+    assert [e.changed for e in ready.entries] == [False, True, True]
+    assert len(reports) == 2
+
+
+def test_changed_pixels_with_original_timestamp_require_reopen(ready, monkeypatch):
+    from microfig_studio.ui.workspace import stamp
+    entry = ready.current
+    source = entry.info.path
+    # Use whole seconds so filesystems with coarse utime precision preserve the exact stamp.
+    timestamp = int(source.stat().st_mtime)
+    os.utime(source, (timestamp, timestamp))
+    entry.version = stamp(source)
+    original = source.stat()
+    dialog = ExportDialog(ready)
+    target = dialog.ready()[0].target
+    reports = []
+    monkeypatch.setattr("microfig_studio.ui.export.report_dialog", lambda *args: reports.extend(args[-1]))
+    with source.open("r+b") as stream:
+        stream.seek(-1, os.SEEK_END)
+        stream.write(b"x")
+    os.utime(source, ns=(original.st_atime_ns, original.st_mtime_ns))
+    entry.check()  # Fast navigation checks alone cannot distinguish the versions.
+    dialog.accept()
+    assert "changed on disk" in reports[0] and not target.exists() and entry.changed
+    assert ready.open([source]) and ready.current.digest != entry.digest
+    assert ready.current.spacing is None
+
+
+def test_failure_publishing_overlay_reports_saved_tiff(ready, monkeypatch):
+    from microfig_studio.image_io import Destination
+    dialog = ExportDialog(ready)
+    dialog.overlay.setChecked(True)
+    tiff, png = dialog.ready()[0].paths(True)
+    publish, reports = Destination.publish, []
+
+    def fail_second(item, temporary):
+        if item.path == png:
+            raise PermissionError("Read-only destination")
+        publish(item, temporary)
+
+    monkeypatch.setattr(Destination, "publish", fail_second)
+    monkeypatch.setattr("microfig_studio.ui.export.report_dialog", lambda *args: reports.extend(args[-1]))
+    dialog.accept()
+    assert tiff.exists() and not png.exists() and ready.current.changed
+    assert f"Already saved: {tiff}" in reports[0] and f"Failed to publish: {png}" in reports[0]
 
 
 def test_question_about_existing_files(ready, tmp_path):

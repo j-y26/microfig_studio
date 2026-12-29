@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..calibration import Calibration, CalibrationProfile, Candidate, Spacing
-from ..image_io import load_image
+from ..image_io import file_digest, load_image
 from ..matching import close, contradictions, differences, find, offers
 from ..models import ImageInfo
 from ..rendering import Annotation, Style
@@ -85,6 +85,7 @@ class Entry:
     info: ImageInfo
     version: tuple
     defaults: Edits  # The look on screen when this image was opened
+    digest: bytes
     edits: Edits = None
     saved: Edits = None  # As opened or last exported
     spacing: Spacing | None = None  # Live preview, including valid manual drafts
@@ -135,8 +136,8 @@ class Entry:
         self.reason = "Confirm size" if panel.pending else (
             "Needs pixel size" if not bar.spacing else bar.message.text())
 
-    def check(self):
-        if stamp(self.info.path) != self.version:
+    def check(self, image=None):
+        if stamp(self.info.path) != self.version or (image is not None and image.digest != self.digest):
             raise ValueError("The file changed on disk. Open it again to use the new version.")
 
 
@@ -276,7 +277,12 @@ class Workspace(QWidget):
         """Add images. An open file is selected instead, and read again only if it changed on disk."""
         paths = list(dict.fromkeys(Path(p).resolve() for p in paths))
         opened = {e.info.path: e for e in self.entries}
-        stale = [opened[p] for p in paths if p in opened and p.exists() and stamp(p) != opened[p].version]
+        try:
+            stale = [opened[p] for p in paths if p in opened and
+                     (stamp(p) != opened[p].version or file_digest(p) != opened[p].digest)]
+        except OSError as error:
+            QMessageBox.warning(self.owner, "Cannot open TIFF", str(error))
+            return False
         if stale and not self.close_entries(stale):
             return False
         new = [p for p in paths if p not in opened or opened[p] in stale]
@@ -300,7 +306,7 @@ class Workspace(QWidget):
                     raise ValueError("Choose a .tif or .tiff image.")
                 version = stamp(path)
                 image = load_image(path)
-                entry = Entry(image.info, version, defaults)
+                entry = Entry(image.info, version, defaults, image.digest)
                 entry.check()
                 limits = (0, 2 ** data_depth(image) - 1)
                 thumb = preview(image, limits).scaled(80, 80, Qt.KeepAspectRatio, Qt.SmoothTransformation)

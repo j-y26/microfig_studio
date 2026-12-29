@@ -13,7 +13,7 @@ from PySide6.QtGui import (
 )
 
 from .calibration import BarGeometry, Calibration
-from .image_io import ImageError, save_tiff, verified_output
+from .image_io import ImageError, validate_tiff, verified_outputs, write_tiff
 from .models import Image, ImageInfo
 
 RGBA = tuple[int, int, int, int]
@@ -232,18 +232,23 @@ def save_overlay(annotation: Annotation, path: str | Path, *, overwrite: bool = 
         raise ImageError("Choose a .png destination.")
     info = annotation.info
     check_overlay_size(info)
-    with verified_output(info, target, overwrite=overwrite, protected=protected) as temporary:
-        canvas = QImage(info.width, info.height, QImage.Format_RGBA8888)
-        if canvas.isNull():
-            raise ImageError("Insufficient memory for a full-size RGBA overlay.")
-        canvas.fill(0)
-        _samples(canvas)[annotation.region] = annotation.rgba
-        if not canvas.save(temporary, "PNG"):
-            raise ImageError("Could not encode PNG overlay.")
-        check = QImage(temporary).convertToFormat(QImage.Format_RGBA8888)
-        if check.size() != canvas.size() or not np.array_equal(_samples(check), _samples(canvas)):
-            raise ImageError("PNG verification failed. Check memory and Qt image size limits.")
+    with verified_outputs(info, [target], overwrite=overwrite, protected=protected) as staged:
+        _write_overlay(annotation, staged[0])
     return target
+
+
+def _write_overlay(annotation, temporary):
+    info = annotation.info
+    canvas = QImage(info.width, info.height, QImage.Format_RGBA8888)
+    if canvas.isNull():
+        raise ImageError("Insufficient memory for a full-size RGBA overlay.")
+    canvas.fill(0)
+    _samples(canvas)[annotation.region] = annotation.rgba
+    if not canvas.save(temporary, "PNG"):
+        raise ImageError("Could not encode PNG overlay.")
+    check = QImage(temporary).convertToFormat(QImage.Format_RGBA8888)
+    if check.size() != canvas.size() or not np.array_equal(_samples(check), _samples(canvas)):
+        raise ImageError("PNG verification failed. Check memory and Qt image size limits.")
 
 
 def overlay_path(target: Path) -> Path:
@@ -251,22 +256,19 @@ def overlay_path(target: Path) -> Path:
 
 
 def export(image: Image, annotation: Annotation, target: str | Path, *, compression: str = "none",
-           overlay: bool = False, overwrite: bool = False, protected=()) -> tuple[Path, ...]:
-    """Save the annotated TIFF and optionally its overlay. Verify each independently."""
+           overlay: bool = False, overwrite: bool = False, protected=(), destinations=None) -> tuple[Path, ...]:
+    """Verify all requested files before publishing any of them."""
     if image.info != annotation.info:
         raise ImageError("The calibration belongs to a different image.")
-    target = Path(target)
-    png = overlay_path(target)
+    target = Path(target).absolute()
+    validate_tiff(image, target, compression)
+    paths = (target,)
     if overlay:
         check_overlay_size(image.info)
-    if overlay and not overwrite and (png.exists() or png.is_symlink()):
-        raise FileExistsError(png)
-    options = dict(overwrite=overwrite, protected=protected)
-    results = [save_tiff(composite(image, annotation), target, compression=compression, **options)]
-    if overlay:
-        try:
-            results.append(save_overlay(annotation, png, **options))
-        except (OSError, ImageError, MemoryError) as exc:
-            exc.add_note(f"TIFF already saved to {results[0]}")
-            raise
-    return tuple(results)
+        paths += (overlay_path(target),)
+    with verified_outputs(image.info, paths, protected=protected, overwrite=overwrite,
+                          destinations=destinations, digest=image.digest) as staged:
+        write_tiff(composite(image, annotation), staged[0], compression)
+        if overlay:
+            _write_overlay(annotation, staged[1])
+    return paths
