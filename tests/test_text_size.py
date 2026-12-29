@@ -65,6 +65,7 @@ def test_image_and_export_do_not_change(window, tmp_path):
     tif.imwrite(path, np.zeros((512, 512), "u1"), metadata=None)
     assert window.open_path(path)
     window.calibration.x.setText("0.5")
+    window.calibration.apply_button.click()
     window.editor.length.setText("50")
     results = []
     for percent in (100, 150):

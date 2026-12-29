@@ -136,6 +136,7 @@ def test_offline_workflow(qt, tmp_path, monkeypatch):
         tifffile.imwrite(path, np.zeros((128, 256), dtype="u1"), metadata=None)
         assert window.workspace.open([path])
         window.calibration.x.setText("0.25")
+        window.calibration.apply_button.click()
         window.editor.length.setText("5")
         window.editor.label.setChecked(False)
         ExportDialog(window.workspace).accept()

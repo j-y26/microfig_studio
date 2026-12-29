@@ -70,6 +70,8 @@ def test_no_stale_bar(window, editor, paths):
         edit.setText(value)
         assert window.viewer.annotation is None and not window.export_button.isEnabled()
         edit.setText(previous)
+        if edit in (window.calibration.x, window.calibration.y):
+            window.calibration.apply_button.click()
         assert window.export_button.isEnabled()
     editor.visible_bar.click()
     assert window.viewer.annotation is None and not window.export_button.isEnabled()
@@ -88,6 +90,7 @@ def test_no_stale_bar(window, editor, paths):
 
 def test_style_and_placement(editor, window, monkeypatch):
     window.calibration.x.setText("0.2")
+    window.calibration.apply_button.click()
     white, black = editor.color.group.buttons()[:2]
     black.click()
     assert np.all(editor.annotation.rgba[..., :3] == 0)
@@ -142,6 +145,7 @@ def test_export_matches_preview(window, editor, paths, qt):
     original = source.read_bytes()
     window.fit_intensity()
     window.calibration.x.setText("0.2")
+    window.calibration.apply_button.click()
     editor.label.setChecked(False)
     editor.sizing.setCurrentText("px")
     for key, value in [("thickness", 4), ("margin_x", 3), ("margin_y", 3)]:

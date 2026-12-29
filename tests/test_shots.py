@@ -1,5 +1,6 @@
-"""Files from one shot are recognised by name and evidence, then share settings that were equal."""
+"""Shot grouping, one-time calibration, and live appearance changes."""
 
+from dataclasses import replace
 import numpy as np
 import pytest
 import tifffile as tif
@@ -9,10 +10,13 @@ from PySide6.QtWidgets import QMenu, QStyle, QStyleOptionViewItem
 
 from microfig_studio.calibration import Spacing
 from microfig_studio.image_io import inspect_image
+from microfig_studio.profiles import Preset, Settings
+from microfig_studio.rendering import Style
 from microfig_studio.shots import group, member_name, shot_name, split
 from microfig_studio.ui.export import ExportDialog
+from microfig_studio.ui.library import LibraryDialog
 from microfig_studio.ui.workspace import Workspace
-from test_matching import write_tag
+from test_matching import saved, write_camera, write_tag
 from test_metadata import write_ome
 
 
@@ -150,7 +154,7 @@ def test_later_files_join_and_closing_dissolves(window, shot, tmp_path):
 def test_close_button_of_a_shot_closes_it(window, shot, qt, monkeypatch):
     w = shot
     window.calibration.x.setText("0.25")
-    window.calibration.x.editingFinished.emit()
+    window.calibration.apply_button.click()
     asked = []
     monkeypatch.setattr(Workspace, "ask_unexported", lambda self, c: (asked.append(len(c)), "discard")[1])
     w.rows.itemWidget(w.rows.topLevelItem(0), 1).click()
@@ -160,10 +164,10 @@ def test_close_button_of_a_shot_closes_it(window, shot, qt, monkeypatch):
 
 # Shared settings
 
-def test_equal_values_are_shared(window, shot):
+def test_calibration_is_applied_once_and_matching_lengths_still_follow(window, shot):
     w = shot
     window.calibration.x.setText("0.25")
-    window.calibration.x.editingFinished.emit()
+    window.calibration.apply_button.click()
     window.editor.length.setText("5")
     a, b, c, other = w.entries
     assert [e.spacing and e.spacing.x for e in w.entries] == [0.25, 0.25, 0.25, None]
@@ -192,7 +196,10 @@ def test_values_set_apart_stay_apart(window, shot):
     for text in ("5", "50"):
         window.editor.length.setText(text)
     assert (b.spacing.x, b.edits.length) == (0.2, "5")
-    assert (c.spacing.x, c.edits.length) == (0.25, "50")
+    assert (c.spacing, c.edits.length) == (None, "50")
+    window.calibration.apply_button.click()
+    assert b.spacing == c.spacing == Spacing(0.25, 0.25)
+    assert (b.edits.length, c.edits.length) == ("5", "50")
 
 
 def test_color_is_per_image_and_the_rest_is_shared(window, shot):
@@ -235,15 +242,20 @@ def test_each_image_confirms_its_own_ome_conflict(window, tmp_path):
     window.calibration.x.setText("0.9")
     assert a.edits.pending and not b.edits.pending and not b.patch
     window.calibration.confirm_override()
+    assert b.edits.review_ome
+    window.calibration.apply_button.click()
     assert a.spacing and b.spacing is None and w.state(b) == "Confirm size"
     w.select(b)
     window.calibration.confirm_override()
+    window.calibration.apply_button.click()
     window.editor.length.setText("5")
     assert a.edits.length == "5" and a.spacing and b.spacing
     w.select(a)
     window.calibration.x.setText("0.8")
     assert b.spacing == Spacing(0.9, 0.9) and not b.edits.pending
     window.calibration.confirm_override()
+    assert b.spacing == Spacing(0.9, 0.9)
+    window.calibration.apply_button.click()
     assert b.edits.candidate.spacing.x == pytest.approx(0.8) and b.edits.pending
 
 
@@ -265,7 +277,7 @@ def test_pending_override_cannot_publish_pixels(window, tmp_path, previous):
     a, b = w.entries
     panel = window.calibration
     if previous:
-        panel.use_detected.click()
+        panel.apply_button.click()
         assert b.spacing == Spacing(0.5, 0.5)
         b.result = "Exported"
         b.saved = b.edits
@@ -283,6 +295,8 @@ def test_pending_override_cannot_publish_pixels(window, tmp_path, previous):
     else:
         dialog.reject()
     panel.override.click()  # Same text, new decision.
+    assert (b.edits, b.spacing, b.patch, b.result, b.changed) == before
+    panel.apply_button.click()
     assert a.spacing == b.spacing == Spacing(0.25, 0.25)
     assert b.edits.candidate.image is b.info
     dialog = ExportDialog(w, [a, b])
@@ -303,6 +317,8 @@ def test_manual_typing_and_clear_are_local(window, shot, qt):
     assert a.spacing and not b.spacing and not c.spacing
     QTest.keyClicks(panel.x, "5")
     QTest.keyClick(panel.x, Qt.Key_Return)
+    assert a.patch and not a.ready and not b.spacing and not c.spacing
+    panel.apply_button.click()
     assert b.spacing == c.spacing == Spacing(0.25, 0.25)
     panel.x.clear()
     panel.x.editingFinished.emit()
@@ -310,7 +326,7 @@ def test_manual_typing_and_clear_are_local(window, shot, qt):
     panel.x.setText("0.25000001")
     window.editor.length.setText("5")
     assert b.spacing == Spacing(0.25, 0.25) and b.edits.length == "5"
-    panel.x.editingFinished.emit()
+    panel.apply_button.click()
     assert b.spacing == c.spacing == Spacing(0.25000001, 0.25000001)
 
 
@@ -323,6 +339,8 @@ def test_pending_size_survives_switch_without_sharing(window, tmp_path):
     w.select(a)
     assert window.calibration.pending and not b.spacing
     window.calibration.override.click()
+    assert not b.spacing
+    window.calibration.apply_button.click()
     assert b.spacing == Spacing(0.25, 0.25)
 
 
@@ -334,11 +352,12 @@ def test_manual_group_conflict_and_reset_stay_local(window, tmp_path):
     a, b = w.entries
     w.join([a, b])
     panel = window.calibration
+    panel.y.setText("0.5")
     panel.x.setText("0.25")
     assert a.edits.pending and not b.spacing
     w.reset([a])
     assert not a.spacing and not b.spacing and not b.changed
-    panel.use_detected.click()
+    panel.apply_button.click()
     assert a.spacing == b.spacing == Spacing(0.5, None)
     assert b.edits.candidate.source == "Shared calibration"
     w.select(b)
@@ -356,8 +375,12 @@ def test_separate_axes_commit_together(window, shot):
     panel.y.setText("0.4")
     assert not b.spacing
     panel.y.editingFinished.emit()
+    assert not b.spacing
+    panel.apply_button.click()
     assert b.spacing == Spacing(0.3, 0.4)
     panel.non_square.click()
+    assert b.spacing == Spacing(0.3, 0.4)
+    panel.apply_button.click()
     assert b.spacing == Spacing(0.3, 0.3)
 
 
@@ -392,7 +415,7 @@ def test_group_and_ungroup(window, shot, monkeypatch, qt):
     w = shot
     a, b, c, other = w.entries
     window.calibration.x.setText("0.25")
-    window.calibration.x.editingFinished.emit()
+    window.calibration.apply_button.click()
     qt.processEvents()
     assert ("Take out of group", True) in menu_texts(w, monkeypatch)
     w.take_out([a, b, c])
@@ -437,19 +460,19 @@ def test_nested_status_and_mark_fit(window, shot, qt):
     assert w.rows.fontMetrics().horizontalAdvance(status) <= room
 
 
-def test_later_channel_takes_the_pixel_size_of_its_shot(window, shot, tmp_path):
+def test_later_channels_wait_for_another_apply(window, shot, tmp_path):
     w, folder = shot, tmp_path / "in"
     window.calibration.x.setText("0.25")
-    window.calibration.x.editingFinished.emit()
+    window.calibration.apply_button.click()
     window.editor.length.setText("5")
     late = [plain(folder / f"20X_{n}.tif") for n in ("AF700", "Cy5")]
     assert w.open(late)
     new = [e for e in w.entries if e.info.path in late]
-    assert [e.spacing.x for e in new] == [0.25, 0.25] and all(e.patch and not e.changed for e in new)
-    assert window.calibration.x.text() == "0.25"
-    # From now on they share it like the others.
+    assert all(not e.spacing and not e.changed for e in new)
+    assert not window.calibration.x.text()
     window.calibration.x.setText("0.5")
-    window.calibration.x.editingFinished.emit()
+    assert w.members(new[0].shot)[0].spacing.x == 0.25
+    window.calibration.apply_button.click()
     assert all(e.spacing.x == 0.5 for e in w.members(new[0].shot))
     # A file from elsewhere, or a shot whose images disagree, gives no answer.
     assert w.open([plain(folder / "unrelated.tif")]) and w.current.spacing is None
@@ -467,3 +490,118 @@ def test_later_channel_waits_for_a_confirmed_size(window, tmp_path):
     assert w.open([plain(tmp_path / "a_red.tif")])
     assert w.open([plain(tmp_path / "a_green.tif")])
     assert w.current.shot and w.current.spacing is None and not w.current.changed
+
+
+def test_manual_calibration_scope(window, shot):
+    panel = window.calibration
+    a, b, c, other = shot.entries
+    window.calibration_tab.click()
+    assert panel.linked_images.isVisible() and panel.linked_images.isChecked()
+    assert panel.linked_images.text().endswith("(3)")
+    panel.linked_images.click()
+    panel.x.setText("0.25")
+    assert a.patch and not a.ready
+    panel.apply_button.click()
+    assert a.ready and not (b.spacing or c.spacing or other.spacing)
+    shot.select(other)
+    assert panel.linked_images.isHidden()
+
+
+def test_profile_manager_applies_profile_and_preset_with_selected_scope(window, shot):
+    a, b, c, other = shot.entries
+    preset = Preset("Shot preset", Style(corner="top-left"), 5)
+    profile = replace(saved(a.info), preset_id=preset.profile_id)
+    window.settings = Settings(profiles=(profile,), presets=(preset,))
+    browser = LibraryDialog(window, True, profile)
+    assert browser.linked_images.isChecked() and browser.linked_images.text().endswith("(3)")
+    assert browser.apply_button.text() == "Apply to images"
+    browser.linked_images.click()
+    assert browser.apply_button.text() == "Apply to image"
+    browser.apply_button.click()
+    assert a.ready and a.edits.profile == profile and a.edits.length == "5"
+    assert not (b.spacing or c.spacing or other.spacing)
+    browser = LibraryDialog(window, True, profile)
+    browser.apply_button.click()
+    assert all(e.ready and e.edits.profile == profile and e.edits.length == "5"
+               and e.edits.style.corner == "top-left" for e in (a, b, c))
+    assert not other.spacing
+
+
+def test_profile_checks_ome_on_each_shot_member(window, tmp_path):
+    w = mixed_shot(window, tmp_path)
+    ome, tag_only = w.entries
+    w.select(tag_only)
+    profile = saved(tag_only.info, spacing=Spacing(0.25, 0.25))
+    window.settings = Settings(profiles=(profile,))
+    browser = LibraryDialog(window, True, profile)
+    browser.apply_button.click()
+    assert tag_only.ready and tag_only.spacing == profile.spacing
+    assert ome.edits.profile == profile and ome.edits.pending and not ome.ready
+    assert ome.edits.candidate.image is ome.info
+    w.select(ome)
+    window.calibration.override.click()
+    assert ome.ready and ome.spacing == tag_only.spacing
+
+
+def test_quick_profile_uses_inspector_scope(window, tmp_path):
+    infos = [write_camera(tmp_path / f"shot_{channel}.tif") for channel in ("red", "blue")]
+    profile = saved(infos[0])
+    window.settings = Settings(profiles=(profile,))
+    w = window.workspace
+    assert w.open([info.path for info in infos])
+    a, b = w.entries
+    window.calibration.linked_images.setChecked(False)
+    window.card.buttons[0].click()
+    assert a.edits.profile == profile and b.edits.profile is None
+    w.select(b)
+    window.calibration.linked_images.setChecked(True)
+    window.card.buttons[0].click()
+    assert a.edits.profile == b.edits.profile == profile
+    assert a.ready and b.ready
+
+
+def test_automatic_profile_uses_confirmed_members_with_incomplete_metadata(window, tmp_path):
+    a = write_tag(tmp_path / "shot_red.tif", 0.5)
+    b = write_tag(tmp_path / "shot_blue.tif", 0.5, extratags=[(272, "s", 0, "Camera B", True)])
+    c = write_tag(tmp_path / "shot_green.tif", 0.5)
+    profile = saved(a)
+    window.settings = Settings(profiles=(profile,))
+    w = window.workspace
+    assert w.open([a.path, b.path, c.path])
+    first, incomplete, third = w.entries
+    assert first.shot is incomplete.shot is third.shot
+    assert first.edits.profile == third.edits.profile == profile
+    assert incomplete.edits.profile is None
+    w.join(w.entries)
+    assert all(e.edits.profile == profile and e.ready for e in w.entries)
+
+
+def test_different_automatic_profiles_flag_the_shot(window, tmp_path):
+    a = write_tag(tmp_path / "shot_red.tif", 0.5)
+    b = write_tag(tmp_path / "shot_blue.tif", 0.5, extratags=[(272, "s", 0, "Camera B", True)])
+    window.settings = Settings(profiles=(saved(a, "Scope A"), saved(b, "Scope B")))
+    w = window.workspace
+    assert w.open([a.path, b.path])
+    assert all(e.edits.profile is None for e in w.entries)
+    warning = window.calibration.shot_warning.text()
+    assert "Scope A" in warning and "Scope B" in warning
+    assert window.card.buttons  # The user can still select a profile explicitly.
+
+
+def test_automatic_profile_uses_corroborating_ome_sampling(window, tmp_path):
+    first, second = [tmp_path / f"shot_{color}.tif" for color in ("red", "blue")]
+    write_ome(first, 'PhysicalSizeX="0.5" PhysicalSizeY="0.5"')
+    # Omitting binning prevents a direct match while both axes still corroborate sampling.
+    with tif.TiffFile(first) as image:
+        description = image.pages[0].description.replace(' Binning="2x2"', "")
+    tif.imwrite(second, np.zeros((128, 512, 3), "u1"), photometric="rgb",
+                description=description, metadata=None)
+    profile = saved(inspect_image(first))
+    window.settings = Settings(profiles=(profile,))
+    w = window.workspace
+    assert w.open([first, second])
+    a, b = w.entries
+    assert w.matches(a).exact == (profile,) and not w.matches(b).exact
+    assert a.shot and a.shot is b.shot
+    assert a.edits.profile == b.edits.profile == profile
+    assert a.ready and b.ready

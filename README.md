@@ -74,10 +74,10 @@ temporarily pause the interface.
 ## Edit and export a scale bar
 
 1. Open a TIFF and choose **Calibrate** on the right edge.
-2. A saved profile that matches the file applies itself, together with its scale
-   bar preset. Otherwise choose **Use OME** to confirm a detected physical pixel
-   size, pick a profile, or enter spacing in nm/px,
-   µm/px or mm/px. Switching the unit converts the entry. One value applies
+2. A saved profile that matches the file applies itself with its scale bar
+   preset. You can also pick a suggested profile or apply one from the Profile
+   Manager. Review any prefilled OME pixel size, or enter spacing in nm/px,
+   µm/px or mm/px, then click **Apply calibration**. Switching the unit converts the entry. One value applies
    to both X and Y. Tick **Non-square pixels** only if they differ, then enter
    X and Y separately. The horizontal bar always uses X.
 3. Click **Edit scale bar**, or **Scale bar** on the right edge. Enter a length in nm, µm, mm or cm.
@@ -131,14 +131,17 @@ differs. The last word can be anything: `20X_DAPI`, `20X_my stain` and `20X_Merg
 A last part that is only a number or magnification (`001`, `20x`) keeps files apart.
 
 - Click the arrow to fold a group. Click its name to select all its images.
-- **Pixel size** updates the current preview as you type. Press Enter or leave the field
-  to share a valid measurement with linked images. Clearing the field, entering an invalid
-  value or leaving an override unconfirmed keeps the other images' measurements intact.
+- **Pixel size** updates the current preview as you type. **Apply calibration** makes
+  the measurement available for export. **Apply to linked images** includes compatible
+  members of this shot in that click. Untick it to apply only to the current image.
   Each image with a conflicting OME pixel size requires its own confirmation.
+- Picking a suggested profile also uses the inspector checkbox. In the Profile Manager,
+  use the checkbox above **Apply to image** to include the shot. Both actions apply the
+  profile and its scale bar preset together.
 - Bar length and appearance changes follow immediately on images that had matching settings.
   Colors and **Show scale bar** belong to each image.
-- A file opened later joins its group. It takes the pixel size if the file records none and all
-  images of the group agree. Use **Apply to…** for bar length and look.
+- A file opened later can join its group. A previously applied measurement can be
+  copied to it with another **Apply calibration** or **Apply to…** action.
 - Right-click to **Group** any images of equal size, **Ungroup**, or **Take out of group**. Settings stay.
   Groups last until the images are closed.
 
@@ -253,12 +256,17 @@ The profile always supplies the pixel size.
 
 | The card shows | Meaning |
 | --- | --- |
-| ✓ and a profile name | Exactly one profile matched every recorded fact. It is applied with its preset. |
+| ✓ and a profile name | This image has a profile applied. The card shows when the file matched it directly. |
 | Which setup is this? | Several profiles for this image size fit, or the file only names the camera. Pick one. |
 | No profile for 512 × 512 yet | The setup is known at another image size. **Add a profile for 512 × 512** starts from it with a calculated pixel size. Save it once, and later images of that size find it if the file records its sampling. |
 | Which objective? | The same, but the file does not say which objective was used. Pick the one to start from. |
 | No saved profile fits | Set the pixel size, then save a profile. |
 | A name in amber | The file contradicts the profile, or its OME pixel size differs by more than 1%. Export is blocked until you confirm. |
+
+Automatic matching applies the same profile across a shot when the files match it.
+A compatible image with incomplete metadata can use a sibling's unique match if
+both record matching OME pixel sizes on both axes or were grouped together by hand.
+Review the shot warning if different profiles match its members.
 
 A camera alone never selects a profile, because it cannot reveal the objective.
 Such files cannot be checked for a wrong choice either. **This is a crop…** uses a saved

@@ -165,7 +165,8 @@ class ProfileCard(QFrame):
             color = "#f1be75" if pending else "#73e3cc"
             agreed = agreement(profile, info)
             why = "Not confirmed" if pending else (
-                "Matched by " + " and ".join(filter(None, (", ".join(agreed[:-1]), agreed[-1]))) if profile in matches.exact else "Chosen by you")
+                "Matched by " + " and ".join(filter(None, (", ".join(agreed[:-1]), agreed[-1])))
+                if profile in matches.exact else "Applied to this image")
             if candidate and candidate.history != "unchanged":
                 why += f" · {HISTORY[candidate.history]}"
             self.reason.setText(why)

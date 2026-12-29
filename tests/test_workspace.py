@@ -289,7 +289,8 @@ def test_targets_follow_the_selection(window, series):
     assert w.targets() == w.entries[:2] and w.apply_button.text() == "Apply to 1 selected…"
     apply(w, "size", "length", "look")
     assert w.entries[1].edits.length == "10" and not w.entries[2].edits.length
-    assert [w.state(e) for e in w.entries] == ["Ready", "Ready", "Needs pixel size"]
+    assert [w.state(e) for e in w.entries] == ["Apply size", "Ready", "Needs pixel size"]
+    assert window.export_button.isEnabled()
 
 
 def test_single_image_hides_group_actions(window, series):
@@ -325,10 +326,11 @@ def test_ome_override_is_per_file(window, series):
     assert w.open(series)
     window.calibration.x.setText("0.5")
     pick(w, 1)
-    window.calibration.use_detected.click()
+    window.calibration.apply_button.click()
     pick(w, 0)
     assert window.calibration.pending and not window.editor.annotation
     window.calibration.override.click()
+    window.calibration.apply_button.click()
     apply(w, "size")
     assert [bool(e.patch) for e in w.entries] == [True, False, False]
     pick(w, 1)
@@ -342,7 +344,7 @@ def test_x_only_ome_retains_source_after_switching_and_sharing(window, series):
     tif.imwrite(series[1], np.zeros((128, 512), "u1"))
     w = window.workspace
     assert w.open(series)
-    window.calibration.use_detected.click()
+    window.calibration.apply_button.click()
     apply(w, "size")
     for _ in range(2):
         pick(w, 1)
@@ -385,6 +387,9 @@ def test_close_button_shortcuts_and_reply_buttons(window, series, qt, monkeypatc
     click("Cancel")
     assert w.ask_unexported([entry]) == "cancel" and not seen[0][0] and "Needs pixel size" in seen[0][1]
     window.calibration.x.setText("0.25")
+    click("Cancel")
+    assert w.ask_unexported([entry]) == "cancel" and not seen[-1][0] and "Apply size" in seen[-1][1]
+    window.calibration.apply_button.click()
     for name, reply in [("Export", "export"), ("Don't export", "discard")]:
         click(name)
         assert w.ask_unexported([entry]) == reply and seen[-1][0]

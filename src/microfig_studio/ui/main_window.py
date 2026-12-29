@@ -292,7 +292,7 @@ class MainWindow(QMainWindow):
         self.calibration.spacing_changed.connect(
             lambda spacing: self.editor.set_spacing(spacing, self.calibration.candidate))
         self.calibration.spacing_changed.connect(self.show_profile)
-        self.calibration.size_committed.connect(self.workspace.commit_size)
+        self.calibration.apply_requested.connect(self.workspace.apply_calibration)
         self.editor.length.textChanged.connect(self.show_length)
         self.calibration.next_button.clicked.connect(self.edit_bar)
         self.editor.calibrate.clicked.connect(self.edit_calibration)
@@ -428,7 +428,7 @@ class MainWindow(QMainWindow):
         self.show_title()
         self.calibration_tab.mark("" if self.image is None else "Confirm the pixel size" if self.calibration.pending
                                   else "" if spacing else "Pixel size needed")
-        ready = any(e.patch for e in self.workspace.entries)
+        ready = any(e.ready for e in self.workspace.entries)
         self.export_button.setEnabled(ready and self.job is None)
         self.export_button.setToolTip("Export this image or several" if ready else
                                       "Set a valid scale bar before exporting")
@@ -447,6 +447,8 @@ class MainWindow(QMainWindow):
                 name = self.status.fontMetrics().elidedText(
                     self.settings.title(self.calibration.profile), Qt.ElideMiddle, px(270))
                 status = f"{name}  ·  {status}"
+            if self.calibration.manual_draft:
+                status = f"Preview · {status}"
         self.status.setText(self.preview_note + status if not self.settings_error else "Settings unavailable")
         self.status.setStyleSheet("color: #73e3cc;" if patch else "")
         self.status.setToolTip(self.settings_error)
@@ -614,18 +616,16 @@ class MainWindow(QMainWindow):
         self.card.show_length(text)
 
     def choose_profile(self, profile):
-        self.use_profile(profile, profile.for_image(self.image.info, history="unchanged"))
+        self.use_profile(profile, profile.for_image(self.image.info, history="unchanged"),
+                         linked=self.calibration.linked_images.isChecked())
 
     def add_profile(self, start):
         """Save this setup, starting from the same objective at another image size if there is one."""
         (RecordDialog(self, True, info=self.image.info, base=start) if start else RecordDialog(self, True)).exec()
 
-    def use_profile(self, profile, candidate, look=True):
+    def use_profile(self, profile, candidate, look=True, *, linked=False):
         """Apply the measurement and, unless the bar on screen should stay, its default look."""
-        preset = self.settings.preset(profile)
-        if preset and look:
-            self.editor.apply_preset(preset, candidate.spacing)
-        self.calibration.apply_profile(profile, candidate)
+        self.workspace.apply_profile(profile, candidate, linked=linked, look=look)
         self.settings = replace(self.settings, last_profile=profile.profile_id)
 
     def profile_saved(self, profile, new):

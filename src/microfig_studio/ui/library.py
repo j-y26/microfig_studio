@@ -977,6 +977,10 @@ class LibraryDialog(QDialog):
         row.addWidget(self.edit_button)
         row.addWidget(self.copy_button)
         inside.addLayout(row)
+        self.linked_images = QCheckBox()
+        self.linked_images.setChecked(True)
+        self.linked_images.toggled.connect(self.update_apply_label)
+        inside.addWidget(self.linked_images)
         self.apply_button = QPushButton("Apply to image", objectName="export")
         self.apply_button.clicked.connect(self.apply)
         inside.addWidget(self.apply_button)
@@ -1277,6 +1281,10 @@ class LibraryDialog(QDialog):
         self.crop.setVisible(resized and history == "crop_resize")
         self.apply_button.setEnabled(bool(item and (history or not resized) and image))
         self.apply_button.setToolTip("" if image else "Open an image first")
+        count = self.window.workspace.shot_size if self.microscope else 0
+        self.linked_images.setText(f"Apply to linked images ({count})")
+        self.linked_images.setVisible(count > 1)
+        self.update_apply_label()
         self.warning.hide()
         if item is None:
             self.show_facts(f"{len(chosen)} {self.kind} selected" if chosen else
@@ -1432,6 +1440,10 @@ class LibraryDialog(QDialog):
             self.group = key
             self.reload()
 
+    def update_apply_label(self):
+        linked = self.linked_images.isVisibleTo(self.panel) and self.linked_images.isChecked()
+        self.apply_button.setText("Apply to images" if linked else "Apply to image")
+
     def apply(self):
         if self.microscope:
             history = self.history.currentData() if self.resized() else "unchanged"
@@ -1444,7 +1456,7 @@ class LibraryDialog(QDialog):
             except ValueError as error:
                 QMessageBox.warning(self, "Check image history", str(error))
                 return
-            self.window.use_profile(self.item, candidate)
+            self.window.use_profile(self.item, candidate, linked=self.linked_images.isChecked())
         elif not self.window.editor.apply_preset(self.item):
             self.window.notify(f"{format_length(self.item.length)} {self.item.unit} is wider than half of this image. "
                                "Using Auto.")

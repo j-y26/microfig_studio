@@ -56,25 +56,21 @@ def member_name(stem, name):
 
 # Edits are compared and copied in parts, so a member can differ in one and still share the others.
 
-def size_key(entry):
-    """Compare full-precision measurements. Display text can be a pending proposal."""
-    return (entry.edits.profile, entry.spacing) if entry.spacing and not entry.edits.pending else None
-
-
 def length_key(edits):
     return (edits.length, edits.unit) if edits.length.strip() else None
 
 
 def copy_size(source, target, info):
     """Give the target the source's pixel size. The target's own file may still ask for confirmation."""
-    if size_key(source) is None:
+    if source.spacing is None or source.edits.pending:
         return target
     edits = source.edits
     # A manual measurement may have no candidate. Never transfer the source's
     # confirmation or describe another image's measurement as local OME evidence.
     candidate = (replace(edits.candidate, image=info, spacing=source.spacing) if edits.profile
                  else Candidate(info, source.spacing, "Shared calibration"))
-    return replace(target, profile=edits.profile, candidate=candidate, pending=True,
+    return replace(target, profile=edits.profile, candidate=candidate, pending=True, review_ome=False,
+                   manual_draft=False,
                    pixel_unit=edits.pixel_unit)
 
 
@@ -86,13 +82,6 @@ def links(source, target):
         found.add("sizing")
     if length_key(source.edits) == length_key(target.edits):
         found.add("length")
-    # Reopening a draft must not link it to a sibling just because the text
-    # happens to match. Leave a sibling's own unfinished decision alone.
-    if (source.committed_size == target.committed_size and not target.edits.pending
-            and size_key(target) == target.committed_size
-            and (target.spacing or not (target.edits.x or target.edits.y))
-            and not differences(source.info, target.info)):
-        found.add("size")
     return frozenset(found)
 
 

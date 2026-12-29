@@ -29,6 +29,7 @@ def ready(window, tmp_path):
     for entry in w.entries:
         w.select(entry)
         window.calibration.x.setText("0.25")
+        window.calibration.apply_button.click()
         window.editor.length.setText("5")
         window.editor.label.setChecked(False)
     w.select(w.entries[0])
@@ -324,7 +325,7 @@ def test_pixel_size_names_its_origin(window, tmp_path):
     path = tmp_path / "ome.tif"
     write_ome(path, 'PhysicalSizeX="0.2" PhysicalSizeY="0.2"')
     assert window.open_path(path)
-    window.calibration.use_detected.click()
+    window.calibration.apply_button.click()
     assert ExportDialog(window.workspace).note.text().endswith("Pixel size: 0.2 µm/px, OME physical pixel size")
     info = write_tag(tmp_path / "tag.tif", 0.5, size=512)
     window.settings = Settings().put(saved(info, "Scope 10x"))

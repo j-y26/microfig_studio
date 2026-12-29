@@ -35,13 +35,13 @@ def length_text(edits):
     return f"{edits.length} {edits.unit}" if edits.length.strip() else "auto"
 
 
-def mismatch(source, target):
+def mismatch(source, target, *, check_profile=True):
     """Equal dimensions alone do not certify a common acquisition, but recorded differences rule it out."""
     if (target.info.width, target.info.height) != (source.info.width, source.info.height):
         return "different image size"
     profile, candidate = source.edits.profile, source.edits.candidate
     found = differences(source.info, target.info) or (
-        contradictions(profile, target.info, candidate) if profile else [])
+        contradictions(profile, target.info, candidate) if profile and check_profile else [])
     return "different " + ", ".join(found) if found else ""
 
 
@@ -172,4 +172,5 @@ class ApplyDialog(QDialog):
             self.workspace.evaluate(change.entry, change.edits)
             self.workspace.paint_row(change.entry)
         self.workspace.link()
+        self.workspace.owner.update_annotation()
         super().accept()

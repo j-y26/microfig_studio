@@ -60,7 +60,7 @@ def outputs(workspace, entries, options, folder, names):
     for entry in entries:
         name, problem = "", ""
         try:
-            if entry.patch is None:
+            if not entry.ready:
                 raise ValueError(workspace.state(entry))
             entry.check()
             if options.overlay:

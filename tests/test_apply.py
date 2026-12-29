@@ -232,11 +232,13 @@ def test_row_states(window, tmp_path):
     def states():
         return [w.rows.topLevelItem(i).text(0).split("\n")[1] for i in range(3)]
 
-    assert states() == ["Choose profile", "Needs pixel size", "Needs pixel size"]
+    assert states() == ["Choose profile", "Needs pixel size", "Review OME"]
     pick(w, 2)
     window.calibration.x.setText("0.5")
     assert states()[2] == "Confirm size •"
     window.calibration.override.click()
+    assert states()[2] == "Apply size •"
+    window.calibration.apply_button.click()
     assert states()[2] == "Ready •"
     window.settings = Settings()
     window.library_changed()

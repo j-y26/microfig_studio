@@ -68,7 +68,7 @@ class CalibrationEditor(QWidget):
     """Own the per-image measurement independently of the appearance controls."""
 
     spacing_changed = Signal(object)
-    size_committed = Signal()
+    apply_requested = Signal()
 
     def __init__(self):
         super().__init__()
@@ -109,8 +109,13 @@ class CalibrationEditor(QWidget):
         self.warning.setTextFormat(Qt.PlainText)
         self.warning.setWordWrap(True)
         layout.addWidget(self.warning)
+        self.shot_warning = QLabel(objectName="warning")
+        self.shot_warning.setTextFormat(Qt.PlainText)
+        self.shot_warning.setWordWrap(True)
+        self.shot_warning.hide()
+        layout.addWidget(self.shot_warning)
         self.use_detected = QPushButton(objectName="action")
-        self.use_detected.clicked.connect(lambda: self.apply_profile(None, self.detected))
+        self.use_detected.clicked.connect(lambda: self.apply_profile(None, self.detected, review=True))
         layout.addWidget(self.use_detected)
         layout.addWidget(QLabel("Pixel size", objectName="heading"))
         self.hint = QLabel("Enter the verified size of one pixel for this image.", objectName="muted")
@@ -148,17 +153,37 @@ class CalibrationEditor(QWidget):
         self.override = QPushButton("Confirm override", objectName="action")
         self.override.clicked.connect(self.confirm_override)
         layout.addWidget(self.override)
+        self.linked_images = QCheckBox()
+        self.linked_images.setChecked(True)
+        self.linked_images.setToolTip("Include other images in this shot when applying calibration or choosing a suggested profile.")
+        self.linked_images.hide()
+        layout.addWidget(self.linked_images)
+        self.apply_button = QPushButton("Apply calibration", objectName="action")
+        self.apply_button.clicked.connect(self.apply_calibration)
+        layout.addWidget(self.apply_button)
         self.next_button = QPushButton("Edit scale bar  →", objectName="action")
         layout.addWidget(self.next_button)
         self.x.textChanged.connect(self.validate)
         self.y.textChanged.connect(self.validate)
-        # Keep the local preview live. Publish manual edits only on Enter or
-        # focus loss, after both fields have been validated together.
-        self.x.editingFinished.connect(self.size_committed)
-        self.y.editingFinished.connect(self.size_committed)
-        self.non_square.clicked.connect(self.size_committed.emit)
         self.units.currentTextChanged.connect(self.change_unit)
+        self.reviewing_ome = self.manual_draft = False
         self.split_axes(False)
+
+    def set_shot_size(self, count):
+        self.linked_images.setText(f"Apply to linked images ({count})")
+        self.linked_images.setVisible(count > 1)
+
+    def show_shot_conflict(self, text):
+        self.shot_warning.setText(text)
+        self.shot_warning.setVisible(bool(text))
+
+    def apply_calibration(self):
+        if self.reviewing_ome:
+            self.apply_profile(None, self.detected)
+        elif self.manual_draft:
+            self.manual_draft = False
+            self.message.setText("Pixel size applied.")
+        self.apply_requested.emit()
 
     def fit_units(self):
         """Equal widths keep the X and Y fields aligned. Needs the final text size."""
@@ -190,7 +215,7 @@ class CalibrationEditor(QWidget):
             edit.setText(format_length(value))
             edit.blockSignals(False)
         if self.candidate is None and self.pending is None:
-            self.validate()
+            self.validate(applied=not self.manual_draft)
 
     def show_setup(self):
         """Keep file evidence distinct from the configuration selected by the user."""
@@ -256,32 +281,38 @@ class CalibrationEditor(QWidget):
                            f"{', '.join(differs)}. Confirm only if you are sure.")
             elif self.detected and Calibration((self.detected, candidate)).conflict:
                 differs = True
-                message = "Pixel size differs from OME. Confirm this override or use OME."
+                message = "Pixel size differs from OME. Confirm this override or review the OME size."
             if differs:
                 self.pending, candidate = candidate, None
         self.override.setVisible(self.pending is not None)
+        self.use_detected.setVisible(self.detected is not None and not self.reviewing_ome
+                                     and candidate != self.detected)
         # Restored OME and shared measurements are independent objects even
         # when their values match this image's metadata exactly.
         self.candidate = candidate if retain_source else None
         self.message.setText(message)
-        self.message.setStyleSheet("color: #73e3cc;" if candidate else "color: #f1be75;")
-        self.next_button.setEnabled(candidate is not None)
+        spacing = candidate.spacing if candidate and not self.reviewing_ome else None
+        self.message.setStyleSheet("color: #73e3cc;" if spacing else "color: #f1be75;")
+        self.apply_button.setVisible(self.profile is None)
+        self.apply_button.setEnabled(self.reviewing_ome or (spacing is not None and self.profile is None))
+        self.next_button.setEnabled(spacing is not None)
         self.show_field(candidate.spacing if candidate else None)
-        self.spacing_changed.emit(candidate.spacing if candidate else None)
+        self.spacing_changed.emit(spacing)
 
     def confirm_override(self):
         self.candidate = self.pending
         self.pending = None
         self.override.hide()
         self.message.setText(f"Override confirmed · {self.candidate.source}")
+        self.apply_button.setEnabled(self.profile is None)
         self.next_button.setEnabled(True)
         self.show_field(self.candidate.spacing)
         self.spacing_changed.emit(self.candidate.spacing)
-        self.size_committed.emit()
 
-    def apply_profile(self, profile, candidate):
+    def apply_profile(self, profile, candidate, *, review=False, manual_draft=False):
         """Show effective spacing without a transient mix of old and new axes."""
         self.profile = profile
+        self.reviewing_ome, self.manual_draft = review, manual_draft
         self.show_setup()
         size = candidate.spacing
         split = size.anisotropic is not False
@@ -293,11 +324,9 @@ class CalibrationEditor(QWidget):
             self.y.setText(format_length(convert_length(size.y, "µm", self.unit))
                            if split and size.y is not None else "")
         self.y.setPlaceholderText("Unknown" if size.y is None else "Required")
-        message = ("Set by the profile above." if profile
-                   else f"Using {candidate.source}.")
+        message = ("Review the OME pixel size before applying." if review else
+                   "Set by the profile above." if profile else f"Using {candidate.source}.")
         self.emit_choice(candidate, message, retain_source=True)
-        if self.candidate:
-            self.size_committed.emit()
 
     def reset_image(self, info):
         self.info = info
@@ -313,7 +342,7 @@ class CalibrationEditor(QWidget):
                 value += f" × {format_length(size.y)}"
             elif size.y is None:
                 value = "X " + value
-            self.use_detected.setText(f"Use OME · {value} µm/px")
+            self.use_detected.setText(f"Review OME · {value} µm/px")
         self.warning.setText(meta.warning)
         self.warning.setVisible(bool(meta.warning))
         # Do not briefly reuse one axis while clearing the other.
@@ -322,7 +351,8 @@ class CalibrationEditor(QWidget):
         self.non_square.setChecked(False)
         self.validate()
 
-    def validate(self):
+    def validate(self, *, applied=False):
+        self.reviewing_ome = False
         if self.profile:
             self.profile = None
             self.show_setup()
@@ -338,11 +368,12 @@ class CalibrationEditor(QWidget):
                     raise ValueError("Enter the pixel size in Y, or untick non-square pixels.")
                 y = convert_length(number(self.y.text(), "Y pixel size"), self.unit)
             spacing = Spacing(x, y)
-            message = "Pixel size set for this image."
+            message = "Pixel size applied." if applied else "Apply calibration to use this pixel size for export."
             if spacing.anisotropic:
                 message += "\nNon-square pixels. The horizontal bar uses X."
         except ValueError as error:
             message = str(error)
+        self.manual_draft = spacing is not None and not applied
         manual = Candidate(self.info, spacing, "Calibrated manually") if spacing else None
         self.emit_choice(manual, message)
 

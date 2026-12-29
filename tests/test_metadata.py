@@ -147,8 +147,9 @@ def test_confirm_override_and_reset(window, paths):
     assert window.open_path(source)
     window.calibration_tab.click()
     panel = window.calibration
-    assert panel.use_detected.isVisible() and not window.export_button.isEnabled()
-    panel.use_detected.click()
+    assert panel.x.text() == "0.2" and panel.apply_button.isVisible()
+    assert not window.export_button.isEnabled()
+    panel.apply_button.click()
     assert window.editor.spacing == Spacing(0.2, 0.2)
     assert panel.values["Field"].text() == "102.4 × 25.6 µm"
     assert window.editor.candidate.source == "OME physical pixel size"
@@ -159,8 +160,11 @@ def test_confirm_override_and_reset(window, paths):
     assert panel.override.isVisible() and window.viewer.annotation is None
     panel.override.click()
     assert window.editor.spacing == Spacing(0.4, 0.4)
+    assert not window.export_button.isEnabled()
+    panel.apply_button.click()
     assert window.export_button.isEnabled()
     panel.use_detected.click()
+    panel.apply_button.click()
     assert window.editor.spacing == Spacing(0.2, 0.2)
     assert not window.settings.profiles
     tif.imwrite(other, np.zeros((512, 512), "u1"), resolution=(5555, 5555),
@@ -211,7 +215,7 @@ def test_unknown_y_and_profile_conflict(window, paths):
     write_ome(source, 'PhysicalSizeX="0.25"')
     assert window.open_path(source)
     panel = window.calibration
-    panel.use_detected.click()
+    panel.apply_button.click()
     assert window.editor.spacing == Spacing(0.25, None)
     assert panel.values["Field"].text() == "128 × ? µm"
     profile = CalibrationProfile("Setup", "Test setup", Spacing(0.5, 0.5), "Test measurement")

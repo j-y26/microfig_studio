@@ -82,7 +82,7 @@ def test_camera_only_offers_objectives(window, paths):
     assert "Maker Cam-1" in window.card.reason.text() and window.editor.spacing is None
     window.card.buttons[1].click()
     assert window.editor.spacing == ten.spacing and not window.card.buttons
-    assert "Chosen by you" in window.card.reason.text()
+    assert "Applied to this image" in window.card.reason.text()
 
 
 def catch(monkeypatch, name, change=lambda dialog: dialog.store()):

@@ -12,11 +12,11 @@ from PySide6.QtWidgets import (
 
 from ..calibration import CalibrationProfile, Candidate, Spacing
 from ..image_io import load_image
-from ..matching import find, fingerprint, offers
+from ..matching import close, contradictions, differences, find, offers
 from ..models import ImageInfo
 from ..rendering import Annotation, Style
-from ..shots import copy_size, follow, group, links, member_name, shot_name, size_key
-from .apply import ApplyDialog
+from ..shots import copy_size, follow, group, links, member_name, shot_name
+from .apply import ApplyDialog, mismatch
 from .editor import CalibrationEditor, ScaleBarEditor
 from .export import ExportDialog, report_dialog
 from .theme import fix, px
@@ -42,12 +42,15 @@ class Edits:
     y: str = ""
     split: bool = False
     pixel_unit: str = "µm/px"
+    review_ome: bool = False
+    manual_draft: bool = False
 
     @classmethod
     def read(cls, panel, bar):
         return cls(bar.style_settings(), bar.length.text(), bar.unit, bar.visible_bar.isChecked(),
                    panel.profile, panel.pending or panel.candidate, bool(panel.pending),
-                   panel.x.text(), panel.y.text(), panel.non_square.isChecked(), panel.units.currentText())
+                   panel.x.text(), panel.y.text(), panel.non_square.isChecked(), panel.units.currentText(),
+                   panel.reviewing_ome, panel.manual_draft)
 
     def restore(self, panel, bar):
         bar.units.setCurrentText(self.unit)
@@ -56,7 +59,7 @@ class Edits:
         bar.apply_style(self.style)
         panel.units.setCurrentText(self.pixel_unit)
         if self.candidate:
-            panel.apply_profile(self.profile, self.candidate)
+            panel.apply_profile(self.profile, self.candidate, review=self.review_ome, manual_draft=self.manual_draft)
             # A confirmation belongs to this exact file and edit only.
             if panel.pending and not self.pending:
                 panel.confirm_override()
@@ -64,7 +67,7 @@ class Edits:
             panel.non_square.setChecked(self.split)
             panel.x.setText(self.x)
             panel.y.setText(self.y)
-            panel.validate()
+            panel.validate(applied=not self.manual_draft)
 
 
 @dataclass(eq=False)
@@ -73,6 +76,8 @@ class Shot:
     expanded: bool = True
     selected: bool = False
     row: QTreeWidgetItem = field(default=None, repr=False)
+    confirmed: set["Entry"] = field(default_factory=set, repr=False)  # Entries explicitly grouped together
+    conflict: str = ""
 
 
 @dataclass(eq=False)
@@ -83,8 +88,6 @@ class Entry:
     edits: Edits = None
     saved: Edits = None  # As opened or last exported
     spacing: Spacing | None = None  # Accepted pixel size
-    # Used only to remember links across a draft. Never render from this key.
-    committed_size: tuple[CalibrationProfile | None, Spacing] | None = None
     patch: Annotation | None = None
     reason: str = ""
     result: str = ""
@@ -98,6 +101,10 @@ class Entry:
     @property
     def changed(self):
         return self.edits != self.saved
+
+    @property
+    def ready(self):
+        return self.patch is not None and not self.edits.manual_draft
 
     def capture(self, panel, bar):
         edits = Edits.read(panel, bar)
@@ -185,26 +192,65 @@ class Workspace(QWidget):
         settings = self.owner.settings
         return find(settings.profiles, entry.info)
 
-    def evaluate(self, entry, edits=None):
-        previous = size_key(entry)
+    def evaluate(self, entry, edits=None, *, automatic=None, preset=False):
         panel, bar = self.panel, self.bar
         bar.reset_image(entry.info)
         panel.reset_image(entry.info)
         if edits is None:
-            entry.defaults.restore(panel, bar)
-            exact = self.matches(entry).exact
-            if len(exact) == 1:
-                profile = exact[0]
-                preset = self.owner.settings.preset(profile)
-                candidate = profile.for_image(entry.info, history="unchanged")
-                if preset:
-                    bar.apply_preset(preset, candidate.spacing)
-                panel.apply_profile(profile, candidate)
-        else:
-            edits.restore(panel, bar)
+            edits = entry.defaults
+            if automatic:
+                candidate = automatic.for_image(entry.info, history="unchanged")
+                edits = replace(edits, profile=automatic, candidate=candidate, pending=True)
+                preset = True
+            elif panel.detected:
+                edits = replace(edits, candidate=panel.detected, review_ome=True)
+        edits.restore(panel, bar)
+        look = self.owner.settings.preset(edits.profile) if preset else None
+        if look:
+            bar.apply_preset(look, edits.candidate.spacing)
         entry.capture(panel, bar)
-        if edits is None or size_key(entry) != previous:
-            entry.committed_size = size_key(entry)
+
+    def automatic_profiles(self):
+        """Resolve saved profiles together after shot membership is known."""
+        matches = {e: self.matches(e) for e in self.entries}
+        profiles = {e: m.exact[0] for e, m in matches.items() if not e.shot and len(m.exact) == 1}
+        for shot in self.shots():
+            members = self.members(shot)
+            shot.confirmed.intersection_update(members)
+            exact = {p.profile_id: p for e in members for p in matches[e].exact}
+            shot.conflict = ""
+            if len(exact) > 1:
+                names = sorted(self.owner.settings.title(p) for p in exact.values())
+                shot.conflict = "Shot has conflicting profile matches · " + ", ".join(names)
+                continue
+            if not exact:
+                continue
+            profile = next(iter(exact.values()))
+            sources = [e for e in members if matches[e].exact
+                       and (not e.info.acquisition.spacing or close(profile.spacing, e.info.acquisition.spacing))
+                       and (not e.edits or not e.edits.pending)
+                       and (not e.spacing or e.spacing == profile.spacing)]
+            for entry in members:
+                info = entry.info
+                if matches[entry].exact:
+                    profiles[entry] = profile
+                elif (len(offers(matches[entry], info)[0]) <= 1 and not info.acquisition.ambiguous_setup
+                      and profile.reference_size == (info.width, info.height)
+                      and not contradictions(profile, info)
+                      and (not info.acquisition.spacing or close(profile.spacing, info.acquisition.spacing))
+                      and any(self.confirmed_sampling(shot, source, entry) for source in sources)):
+                    profiles[entry] = profile
+        return profiles
+
+    @staticmethod
+    def confirmed_sampling(shot, source, entry):
+        """Filename grouping alone cannot extend a match to a sibling with incomplete metadata."""
+        if differences(source.info, entry.info):
+            return False
+        if source in shot.confirmed and entry in shot.confirmed:
+            return True
+        a, b = source.info.acquisition.spacing, entry.info.acquisition.spacing
+        return bool(a and b and a.y is not None and b.y is not None and close(a, b))
 
     def open(self, paths):
         """Add images. An open file is selected instead, and read again only if it changed on disk."""
@@ -236,8 +282,6 @@ class Workspace(QWidget):
                 image = load_image(path)
                 entry = Entry(image.info, version, defaults)
                 entry.check()
-                self.evaluate(entry)
-                entry.saved = entry.edits
                 limits = (0, 2 ** data_depth(image) - 1)
                 thumb = preview(image, limits).scaled(80, 80, Qt.KeepAspectRatio, Qt.SmoothTransformation)
                 if thumb.isNull():
@@ -267,23 +311,12 @@ class Workspace(QWidget):
                 shot = next((e.shot for e in members if e.shot), None) or Shot()
                 for entry in members:
                     entry.shot = entry.shot or shot
-                self.fill_size([e for e in loaded if e.shot is shot], [e for e in self.members(shot) if e not in loaded])
+        self.match_open(opening=loaded)
         self.arrange()
         # A single new image is already decoded. Never hold more than one.
         done = self.select(loaded[0], image)
         self.owner.viewer.setFocus()
         return done
-
-    def fill_size(self, new, known):
-        """Give later channels the pixel size of their shot, if all its images agree on one."""
-        if not known or not all(e.spacing and size_key(e) == e.committed_size for e in known):
-            return
-        if len({e.committed_size for e in known}) > 1:
-            return
-        for entry in new:
-            if not entry.spacing and not entry.edits.pending and fingerprint(entry.info).sampling is None:
-                self.evaluate(entry, copy_size(known[0], entry.edits, entry.info))
-                entry.saved = entry.edits  # Like a matching profile, this is how the image opened
 
     def members(self, shot):
         return [e for e in self.entries if e.shot is shot] if shot else []
@@ -298,6 +331,7 @@ class Workspace(QWidget):
         for entry in self.entries:
             if len(self.members(entry.shot)) < 2:
                 entry.shot = None
+        self.automatic_profiles()  # Refresh warnings and discard consent for removed members.
         ordered = []
         for entry in self.entries:
             ordered += [e for e in self.members(entry.shot) or [entry] if e not in ordered]
@@ -376,11 +410,13 @@ class Workspace(QWidget):
         self.update_actions()
 
     def join(self, entries):
-        """Group images by hand. Existing settings stay, later changes to equal ones are shared."""
-        shot = Shot()
+        """Confirm these specific files belong to the same shot."""
+        shot = Shot(confirmed=set(entries))
         for entry in entries:
             entry.shot, entry.alone = shot, False
         self.arrange()
+        self.match_open()
+        self.owner.update_annotation()
 
     def take_out(self, entries):
         for entry in entries:
@@ -388,23 +424,68 @@ class Workspace(QWidget):
         self.arrange()
 
     def link(self):
-        """Settle now what is shared, so numbers passed while typing cannot link images by chance."""
+        """Remember which appearance settings were equal when the image was selected."""
         self.capture()
         source = self.current
         self.linked = {e: links(source, e)
                        for e in self.members(source.shot) if e is not source} if source else {}
+        self.owner.calibration.set_shot_size(self.shot_size)
+        self.owner.calibration.show_shot_conflict(source.shot.conflict if source and source.shot else "")
 
-    def commit_size(self):
-        """Publish an accepted measurement once, including confirmation with unchanged text."""
+    @property
+    def shot_size(self):
+        return len(self.members(self.current.shot)) if self.current else 0
+
+    def apply_calibration(self):
+        """Copy an accepted measurement once, using the inspector's scope."""
         source = self.current
-        if self.busy or not source or size_key(source) is None:
+        self.capture()
+        if self.busy or not source or source.spacing is None or source.edits.profile:
             return
-        source.committed_size = size_key(source)
-        for entry, linked in self.linked.items():
-            if "size" not in linked or entry.edits.pending or size_key(entry) == source.committed_size:
+        linked = self.owner.calibration.linked_images.isChecked()
+        self.apply_to_shot(linked)
+
+    def apply_profile(self, profile, candidate, *, linked, look):
+        self.capture()
+        self.apply_to_shot(linked, profile=profile, candidate=candidate, look=look)
+
+    def apply_to_shot(self, linked, *, profile=None, candidate=None, look=True):
+        """Apply to each compatible image and evaluate file-specific overrides independently."""
+        source = self.current
+        if not source:
+            return
+        targets = [source]
+        if linked:
+            targets += [e for e in self.members(source.shot) if e is not source]
+        skipped, pending = [], []
+        for entry in targets:
+            problem = mismatch(source, entry, check_profile=False) if entry is not source else ""
+            if problem:
+                skipped.append(f"{self.label(entry)} · {problem}")
                 continue
-            self.evaluate(entry, copy_size(source, entry.edits, entry.info))
+            if profile:
+                choice = candidate if entry is source else profile.for_image(
+                    entry.info, history=candidate.history, crop_size=candidate.crop_size)
+                # Reuse confirmation only when this file already accepted this exact edit.
+                confirmed = (entry.edits.profile == profile and entry.edits.candidate == choice
+                             and not entry.edits.pending)
+                edits = replace(entry.edits, profile=profile, candidate=choice,
+                                pending=not confirmed, review_ome=False, manual_draft=False)
+                self.evaluate(entry, edits, preset=look)
+            elif (entry is not source and (entry.spacing != source.spacing or entry.edits.profile
+                                          or entry.edits.manual_draft)):
+                self.evaluate(entry, copy_size(source, entry.edits, entry.info))
             self.paint_row(entry)
+            if entry.edits.pending:
+                pending.append(self.label(entry))
+        if profile:
+            self.reload(source)
+            self.link()
+        else:
+            self.owner.update_annotation()
+        if skipped or pending:
+            details = skipped + [f"{name} · Confirm size" for name in pending]
+            self.owner.notify("Review calibration for " + ", ".join(details), "\n".join(details))
 
     def share(self):
         for entry, linked in self.linked.items():
@@ -432,6 +513,10 @@ class Workspace(QWidget):
         return f"{path.parent.name}/{path.name}" if shared else path.name
 
     def state(self, entry):
+        if entry.edits.review_ome and not self.matches(entry).exact:
+            return "Review OME"
+        if entry.edits.manual_draft and entry.spacing:
+            return "Apply size"
         if entry.result or entry.patch:
             return entry.result or "Ready"
         if entry.reason == "Needs pixel size" and any(self.matches(entry)):
@@ -439,7 +524,7 @@ class Workspace(QWidget):
         return entry.reason
 
     def paint_row(self, entry):
-        ready, state = bool(entry.patch), self.state(entry)
+        ready, state = entry.ready, self.state(entry)
         metrics, name = self.rows.fontMetrics(), entry.info.path.name
         if entry.shot:
             stem = entry.info.path.stem
@@ -451,9 +536,10 @@ class Workspace(QWidget):
 
         entry.row.setText(0, short(name) + "\n" + short(state) + (" •" if entry.changed else ""))
         note = "\nSettings changed since the last export" if entry.changed else ""
-        entry.row.setToolTip(0, f"{entry.info.path}\n{state}{note}")
+        conflict = f"\n{entry.shot.conflict}" if entry.shot and entry.shot.conflict else ""
+        entry.row.setToolTip(0, f"{entry.info.path}\n{state}{note}{conflict}")
         entry.row.setForeground(0, QColor("#73e3cc" if ready and entry.result != "Failed" else "#f1be75"))
-        if entry.shot:
+        if entry.shot and entry.shot.row:
             self.paint_shot(entry.shot)
 
     def shot_name(self, shot):
@@ -465,10 +551,11 @@ class Workspace(QWidget):
         name = self.rows.fontMetrics().elidedText(self.shot_name(shot), Qt.ElideMiddle, px(80))
         text = f"{'▾' if shot.row.isExpanded() else '▸'}  {name} · {len(members)} images"
         shot.row.setText(0, text + (" •" if any(e.changed for e in members) else ""))
-        ready = sum(bool(e.patch) for e in members)
-        shot.row.setToolTip(0, f"{self.shot_name(shot)}\n{ready} of {len(members)} ready\n"
-                               "Changes to settings that were equal are shared. Color stays with each image.")
-        good = all(e.patch and e.result != "Failed" for e in members)
+        ready = sum(e.ready for e in members)
+        warning = f"\n{shot.conflict}" if shot.conflict else ""
+        shot.row.setToolTip(0, f"{self.shot_name(shot)}\n{ready} of {len(members)} ready{warning}\n"
+                               "Apply calibration to copy pixel size. Matching appearance settings follow edits.")
+        good = not shot.conflict and all(e.ready and e.result != "Failed" for e in members)
         shot.row.setForeground(0, QColor("#73e3cc" if good else "#f1be75"))
 
     def show_menu(self, position):
@@ -556,9 +643,10 @@ class Workspace(QWidget):
         names = [f"•  {e.info.path.name}" for e in changed[:8]]
         if len(changed) > 8:
             names.append(f"and {len(changed) - 8} more")
-        blocked = [e for e in changed if not e.patch]
+        blocked = [e for e in changed if not e.ready]
         if blocked:
-            names.append(f"\n{len(blocked)} cannot be exported yet. {blocked[0].info.path.name}: {blocked[0].reason}")
+            first = blocked[0]
+            names.append(f"\n{len(blocked)} cannot be exported yet. {self.label(first)} · {self.state(first)}")
         box.setInformativeText("\n".join(names))
         export_ = box.addButton("Export", QMessageBox.AcceptRole)
         discard = box.addButton("Don't export", QMessageBox.DestructiveRole)
@@ -613,8 +701,9 @@ class Workspace(QWidget):
             ApplyDialog(self, self.current, others).exec()
 
     def reset(self, entries):
+        profiles = self.automatic_profiles()
         for entry in entries:
-            self.evaluate(entry)
+            self.evaluate(entry, automatic=profiles.get(entry))
             self.paint_row(entry)
             self.reload(entry)
         self.link()
@@ -630,19 +719,26 @@ class Workspace(QWidget):
         self.busy = False
         self.owner.update_annotation()
 
-    def match_open(self):
-        """Give a new profile to open images it matches exactly. Never replace a measurement."""
+    def match_open(self, *, opening=()):
+        """Apply new matches to uncalibrated images and preserve unsaved appearance edits."""
         self.capture()
+        profiles = self.automatic_profiles()
         for entry in self.entries:
-            exact = self.matches(entry).exact
-            if len(exact) == 1 and not (entry.spacing or entry.edits.pending or entry.edits.x or entry.edits.y):
+            profile = profiles.get(entry)
+            if entry in opening:
+                self.evaluate(entry, automatic=profile)
+                entry.saved = entry.edits
+            elif profile and (entry.edits.review_ome or not (
+                    entry.spacing or entry.edits.pending or entry.edits.x or entry.edits.y)):
                 if entry.changed:
                     # Keep the look and length already chosen for this image.
-                    candidate = exact[0].for_image(entry.info, history="unchanged")
-                    self.evaluate(entry, replace(entry.edits, profile=exact[0], candidate=candidate, pending=True))
+                    candidate = profile.for_image(entry.info, history="unchanged")
+                    self.evaluate(entry, replace(entry.edits, profile=profile, candidate=candidate,
+                                                 pending=True, review_ome=False, manual_draft=False))
                 else:
-                    self.evaluate(entry)
+                    self.evaluate(entry, automatic=profile)
                     entry.saved = entry.edits
                 self.reload(entry)
-            self.paint_row(entry)
+            if entry.row and (not entry.shot or entry.shot.row):
+                self.paint_row(entry)
         self.link()
