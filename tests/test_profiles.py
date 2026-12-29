@@ -167,6 +167,7 @@ def test_profile_history_and_overrides(image_window, profile, monkeypatch):
 def test_record_save_delete_and_search(image_window):
     w = image_window
     w.calibration.x.setText("0.125")
+    w.calibration.apply_button.click()
     create = RecordDialog(w, True)
     create.name.setText("Demo")
     create.fields["source"].setText("Generated")

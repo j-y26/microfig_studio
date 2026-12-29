@@ -62,13 +62,14 @@ def length_key(edits):
 
 def copy_size(source, target, info):
     """Give the target the source's pixel size. The target's own file may still ask for confirmation."""
-    if source.spacing is None or source.edits.pending:
+    spacing = source.accepted_spacing
+    if spacing is None:
         return target
     edits = source.edits
     # A manual measurement may have no candidate. Never transfer the source's
     # confirmation or describe another image's measurement as local OME evidence.
-    candidate = (replace(edits.candidate, image=info, spacing=source.spacing) if edits.profile
-                 else Candidate(info, source.spacing, "Shared calibration"))
+    candidate = (replace(edits.candidate, image=info, spacing=spacing) if edits.profile
+                 else Candidate(info, spacing, "Shared calibration"))
     return replace(target, profile=edits.profile, candidate=candidate, pending=True, review_ome=False,
                    manual_draft=False,
                    pixel_unit=edits.pixel_unit)

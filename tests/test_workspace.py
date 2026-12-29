@@ -289,7 +289,11 @@ def test_targets_follow_the_selection(window, series):
     assert w.targets() == w.entries[:2] and w.apply_button.text() == "Apply to 1 selected…"
     apply(w, "size", "length", "look")
     assert w.entries[1].edits.length == "10" and not w.entries[2].edits.length
-    assert [w.state(e) for e in w.entries] == ["Apply size", "Ready", "Needs pixel size"]
+    assert [w.state(e) for e in w.entries] == ["Apply size", "Needs pixel size", "Needs pixel size"]
+    assert not window.export_button.isEnabled()
+    window.calibration.apply_button.click()
+    apply(w, "size")
+    assert [w.state(e) for e in w.entries] == ["Ready", "Ready", "Needs pixel size"]
     assert window.export_button.isEnabled()
 
 

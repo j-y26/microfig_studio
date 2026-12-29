@@ -602,7 +602,7 @@ class MainWindow(QMainWindow):
             self.image.info, self.matches, panel.profile, self.settings.title,
             self.settings.preset(panel.profile) if panel.profile else None,
             panel.pending or panel.candidate, pending=panel.pending is not None,
-            spacing=self.editor.spacing)
+            spacing=None if panel.manual_draft else self.editor.spacing)
         self.show_length()
 
     def show_length(self, *_):
@@ -634,7 +634,7 @@ class MainWindow(QMainWindow):
             return
         panel, info = self.calibration, self.image.info
         applied = panel.profile and panel.profile.profile_id == profile.profile_id
-        accepted = self.editor.spacing == profile.spacing
+        accepted = self.workspace.current.accepted_spacing == profile.spacing
         untouched = new and self.editor.spacing is None and panel.pending is None
         if (accepted and (applied or new) or untouched) \
                 and profile.reference_size == (info.width, info.height):

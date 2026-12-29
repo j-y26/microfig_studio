@@ -48,13 +48,14 @@ def mismatch(source, target, *, check_profile=True):
 def changes(workspace, source, targets, *, size, length, look):
     """Work out the exact result for each target without touching it."""
     result = []
+    spacing = source.accepted_spacing if size else None
     for entry in targets:
         edits, updated, parts, kept = source.edits, entry.edits, [], ""
         if look:
             updated = replace(updated, style=edits.style)
         if length:
             updated = replace(updated, length=edits.length, unit=edits.unit)
-        if size and source.spacing:
+        if spacing:
             kept = mismatch(source, entry)
             if not kept:
                 updated = copy_size(source, updated, entry.info)
@@ -63,18 +64,22 @@ def changes(workspace, source, targets, *, size, length, look):
         workspace.evaluate(trial, updated)
         after, old = trial.edits, entry.spacing
         caution = False
-        if size and source.spacing and not kept:
-            new = size_text(source.spacing)
+        if spacing and not kept:
+            new = size_text(spacing)
             # Compare actual measurements, including whether Y is known.
-            caution = old is not None and old != source.spacing
-            if caution or not old:
+            guard = entry.calibration_guard(spacing, edits.profile)
+            caution = bool(guard)
+            if old != spacing:
                 parts.append(f"{size_text(old)} → {new} µm/px" if old else f"{new} µm/px")
+            if guard and guard != "different pixel size":
+                parts.append(f"replace calibration ({guard})")
             # Without evidence in the source file, the target's own record is the only warning.
             recorded = fingerprint(entry.info).sampling
-            if recorded and not fingerprint(source.info).sampling and not close(recorded, source.spacing):
+            if recorded and not fingerprint(source.info).sampling and not close(recorded, spacing):
                 caution = True
                 parts.append(f"file suggests {size_text(recorded)}")
             if trial.spacing is None:
+                caution = True
                 parts.append("confirm on that image")
         if length and length_text(entry.edits) != length_text(after):
             parts.append(f"bar {length_text(entry.edits)} → {length_text(after)}")
@@ -106,9 +111,9 @@ class ApplyDialog(QDialog):
         title = QLabel(f"Copy from {source.info.path.name}", objectName="heading")
         title.setTextFormat(Qt.PlainText)
         layout.addWidget(title)
-        spacing = source.spacing
+        spacing = source.accepted_spacing
         self.size = QCheckBox(f"Pixel size  ({size_text(spacing)} µm/px)" if spacing else
-                              "Pixel size  (set it on the current image first)")
+                              "Pixel size  (apply calibration on the current image first)")
         self.size.setEnabled(spacing is not None)
         self.length = QCheckBox(f"Bar length  ({length_text(source.edits)})")
         self.look = QCheckBox("Appearance")
@@ -128,7 +133,9 @@ class ApplyDialog(QDialog):
         self.rows.setFocusPolicy(Qt.NoFocus)
         self.rows.header().setSectionResizeMode(QHeaderView.Interactive)
         self.rows.header().resizeSection(0, px(250))
-        self.rows.itemChanged.connect(self.count)
+        self.excluded = set()
+        self.changes = []
+        self.rows.itemChanged.connect(self.selection_changed)
         layout.addWidget(self.rows, 1)
         buttons = QDialogButtonBox(QDialogButtonBox.Cancel)
         self.go = buttons.addButton("Apply", QDialogButtonBox.AcceptRole)
@@ -141,6 +148,9 @@ class ApplyDialog(QDialog):
 
     def refresh(self):
         self.caution.setVisible(self.size.isChecked())
+        # A checked amber row stays approved while the same replacement is in view.
+        # Turning pixel size off drops the approval before it can be proposed again.
+        approved = {change.entry for change in self.chosen() if change.caution}
         self.changes = changes(self.workspace, self.source, self.targets, size=self.size.isChecked(),
                                length=self.length.isChecked(), look=self.look.isChecked())
         with QSignalBlocker(self.rows):
@@ -152,11 +162,22 @@ class ApplyDialog(QDialog):
                 if change.problem:
                     row.setFlags(row.flags() & ~Qt.ItemIsUserCheckable)
                 # Replacing or contradicting a pixel size always needs a deliberate tick.
-                row.setCheckState(0, Qt.Unchecked if change.problem or change.caution else Qt.Checked)
+                unchecked = (change.problem or change.entry in self.excluded
+                             or (change.caution and change.entry not in approved))
+                row.setCheckState(0, Qt.Unchecked if unchecked else Qt.Checked)
                 color = "#a2aebb" if change.problem else "#f1be75" if change.caution else "#e9eef3"
                 for column in (0, 1):
                     row.setForeground(column, QColor(color))
                 self.rows.addTopLevelItem(row)
+        self.count()
+
+    def selection_changed(self, row, column):
+        # Refresh blocks signals, so only an explicit tick can undo a user's exclusion.
+        entry = self.changes[self.rows.indexOfTopLevelItem(row)].entry
+        if row.checkState(0) == Qt.Checked:
+            self.excluded.discard(entry)
+        else:
+            self.excluded.add(entry)
         self.count()
 
     def chosen(self):

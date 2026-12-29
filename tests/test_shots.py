@@ -13,6 +13,7 @@ from microfig_studio.image_io import inspect_image
 from microfig_studio.profiles import Preset, Settings
 from microfig_studio.rendering import Style
 from microfig_studio.shots import group, member_name, shot_name, split
+from microfig_studio.ui.apply import ApplyDialog
 from microfig_studio.ui.export import ExportDialog
 from microfig_studio.ui.library import LibraryDialog
 from microfig_studio.ui.workspace import Workspace
@@ -198,7 +199,8 @@ def test_values_set_apart_stay_apart(window, shot):
     assert (b.spacing.x, b.edits.length) == (0.2, "5")
     assert (c.spacing, c.edits.length) == (None, "50")
     window.calibration.apply_button.click()
-    assert b.spacing == c.spacing == Spacing(0.25, 0.25)
+    assert b.edits.manual_draft and b.spacing == Spacing(0.2, 0.2)
+    assert c.accepted_spacing == Spacing(0.25, 0.25)
     assert (b.edits.length, c.edits.length) == ("5", "50")
 
 
@@ -244,6 +246,12 @@ def test_each_image_confirms_its_own_ome_conflict(window, tmp_path):
     window.calibration.confirm_override()
     assert b.edits.review_ome
     window.calibration.apply_button.click()
+    assert b.edits.review_ome and "conflicting OME" in window.status.toolTip()
+    dialog = ApplyDialog(w, a, [b])
+    dialog.size.click()
+    assert not dialog.chosen()
+    dialog.rows.topLevelItem(0).setCheckState(0, Qt.Checked)
+    dialog.accept()
     assert a.spacing and b.spacing is None and w.state(b) == "Confirm size"
     w.select(b)
     window.calibration.confirm_override()
@@ -256,7 +264,8 @@ def test_each_image_confirms_its_own_ome_conflict(window, tmp_path):
     window.calibration.confirm_override()
     assert b.spacing == Spacing(0.9, 0.9)
     window.calibration.apply_button.click()
-    assert b.edits.candidate.spacing.x == pytest.approx(0.8) and b.edits.pending
+    assert b.accepted_spacing == Spacing(0.9, 0.9) and not b.edits.pending
+    assert "different pixel size" in window.status.toolTip()
 
 
 def mixed_shot(window, folder):
@@ -297,6 +306,13 @@ def test_pending_override_cannot_publish_pixels(window, tmp_path, previous):
     panel.override.click()  # Same text, new decision.
     assert (b.edits, b.spacing, b.patch, b.result, b.changed) == before
     panel.apply_button.click()
+    if previous:
+        assert (b.edits, b.spacing, b.patch, b.result, b.changed) == before
+        replace_size = ApplyDialog(w, a, [b])
+        replace_size.size.click()
+        assert not replace_size.chosen()
+        replace_size.rows.topLevelItem(0).setCheckState(0, Qt.Checked)
+        replace_size.accept()
     assert a.spacing == b.spacing == Spacing(0.25, 0.25)
     assert b.edits.candidate.image is b.info
     dialog = ExportDialog(w, [a, b])
@@ -327,7 +343,8 @@ def test_manual_typing_and_clear_are_local(window, shot, qt):
     window.editor.length.setText("5")
     assert b.spacing == Spacing(0.25, 0.25) and b.edits.length == "5"
     panel.apply_button.click()
-    assert b.spacing == c.spacing == Spacing(0.25000001, 0.25000001)
+    assert a.accepted_spacing == Spacing(0.25000001, 0.25000001)
+    assert b.spacing == c.spacing == Spacing(0.25, 0.25)
 
 
 def test_pending_size_survives_switch_without_sharing(window, tmp_path):
@@ -381,7 +398,8 @@ def test_separate_axes_commit_together(window, shot):
     panel.non_square.click()
     assert b.spacing == Spacing(0.3, 0.4)
     panel.apply_button.click()
-    assert b.spacing == Spacing(0.3, 0.3)
+    assert a.accepted_spacing == Spacing(0.3, 0.3)
+    assert b.accepted_spacing == Spacing(0.3, 0.4)
 
 
 def test_late_channel_does_not_inherit_unfinished_edit(window, tmp_path):
@@ -473,7 +491,7 @@ def test_later_channels_wait_for_another_apply(window, shot, tmp_path):
     window.calibration.x.setText("0.5")
     assert w.members(new[0].shot)[0].spacing.x == 0.25
     window.calibration.apply_button.click()
-    assert all(e.spacing.x == 0.5 for e in w.members(new[0].shot))
+    assert all(e.spacing.x == (0.5 if e in new else 0.25) for e in w.members(new[0].shot))
     # A file from elsewhere, or a shot whose images disagree, gives no answer.
     assert w.open([plain(folder / "unrelated.tif")]) and w.current.spacing is None
     member = new[0]
@@ -527,6 +545,34 @@ def test_profile_manager_applies_profile_and_preset_with_selected_scope(window, 
     assert not other.spacing
 
 
+def test_profile_skips_pending_and_independently_calibrated_members(window, tmp_path):
+    files = [tmp_path / f"shot_{color}.tif" for color in ("red", "green", "blue")]
+    for path in files:
+        write_ome(path, 'PhysicalSizeX="0.5" PhysicalSizeY="0.5"')
+    w = window.workspace
+    assert w.open(files)
+    source, pending, independent = w.entries
+    panel = window.calibration
+    panel.linked_images.setChecked(False)
+    w.select(pending)
+    panel.x.setText("0.1")
+    w.select(independent)
+    panel.x.setText("0.25")
+    panel.override.click()
+    panel.apply_button.click()
+    w.select(source)
+    before = (pending.edits, independent.edits)
+    preset = Preset("Shot preset", Style(corner="top-left"), 5)
+    profile = replace(saved(source.info), preset_id=preset.profile_id)
+    window.settings = Settings(profiles=(profile,), presets=(preset,))
+    browser = LibraryDialog(window, True, profile)
+    browser.apply_button.click()
+    assert source.ready and source.edits.length == "5"
+    assert (pending.edits, independent.edits) == before
+    assert pending.edits.pending and independent.accepted_spacing == Spacing(0.25, 0.25)
+    assert "2 skipped" in window.status.text()
+
+
 def test_profile_checks_ome_on_each_shot_member(window, tmp_path):
     w = mixed_shot(window, tmp_path)
     ome, tag_only = w.entries
@@ -536,9 +582,14 @@ def test_profile_checks_ome_on_each_shot_member(window, tmp_path):
     browser = LibraryDialog(window, True, profile)
     browser.apply_button.click()
     assert tag_only.ready and tag_only.spacing == profile.spacing
-    assert ome.edits.profile == profile and ome.edits.pending and not ome.ready
-    assert ome.edits.candidate.image is ome.info
+    assert ome.edits.review_ome and not ome.ready
+    assert "conflicting OME" in window.status.toolTip()
     w.select(ome)
+    browser = LibraryDialog(window, True, profile)
+    browser.apply_button.click()
+    assert ome.edits.profile == profile and ome.edits.pending and not ome.ready
+    # Selecting the image decodes it again, producing equivalent file metadata.
+    assert ome.edits.candidate.image == ome.info
     window.calibration.override.click()
     assert ome.ready and ome.spacing == tag_only.spacing
 

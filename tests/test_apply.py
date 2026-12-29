@@ -40,8 +40,10 @@ def plan(w, **parts):
 def test_replacing_a_pixel_size_is_flagged(window, three):
     pick(three, 1)
     window.calibration.x.setText("0.1")
+    window.calibration.apply_button.click()
     pick(three, 0)
     window.calibration.x.setText("0.5")
+    window.calibration.apply_button.click()
     b, c = plan(three, size=True)
     assert b.caution and "0.1 → 0.5 µm/px" in b.text
     assert not c.caution and "0.5 µm/px" in c.text and not c.problem
@@ -67,8 +69,10 @@ def test_replacing_a_pixel_size_is_flagged(window, three):
 def test_size_replacement_uses_full_precision(window, three):
     pick(three, 1)
     window.calibration.x.setText("0.25")
+    window.calibration.apply_button.click()
     pick(three, 0)
     window.calibration.x.setText("0.25000001")
+    window.calibration.apply_button.click()
     b, _ = plan(three, size=True)
     assert b.caution and "0.25 → 0.25000001" in b.text
     assert three.entries[1].spacing == Spacing(0.25, 0.25)
@@ -82,6 +86,7 @@ def test_incompatible_sizes_are_kept_with_a_reason(window, tmp_path):
     w = window.workspace
     assert w.open(files)
     window.calibration.x.setText("0.5")
+    window.calibration.apply_button.click()
     b, c = plan(w, size=True)
     assert "sampling" in b.problem and "image size" in c.problem
     # Appearance can still be copied to them.
@@ -121,6 +126,51 @@ def test_nothing_to_change_and_no_size_to_copy(window, three):
     assert not dialog.go.isEnabled()
 
 
+def test_draft_can_copy_appearance_and_length_only(window, three):
+    source, target, _ = three.entries
+    window.calibration.x.setText("0.25")
+    window.editor.length.setText("5")
+    window.editor.sizes["thickness"].setValue(3)
+    assert source.patch and source.accepted_spacing is None
+    dialog = ApplyDialog(three, source, [target])
+    assert not dialog.size.isEnabled()
+    assert plan(three, size=True)[0].problem == "Already the same"
+    dialog.accept()
+    assert target.edits.length == "5" and target.edits.style.thickness == 3
+    assert not target.ready and target.spacing is None
+
+
+def test_exclusions_survive_refresh_and_new_conflicts_require_opt_in(window, three):
+    source, calibrated, blank = three.entries
+    pick(three, 1)
+    window.calibration.x.setText("0.1")
+    window.calibration.apply_button.click()
+    pick(three, 0)
+    window.calibration.x.setText("0.25")
+    window.calibration.apply_button.click()
+    window.editor.length.setText("5")
+    dialog = ApplyDialog(three, source, [calibrated, blank])
+    assert len(dialog.chosen()) == 2
+    dialog.rows.topLevelItem(1).setCheckState(0, Qt.Unchecked)
+    dialog.length.click()  # Both rows temporarily have nothing to copy.
+    dialog.length.click()
+    assert [c.entry for c in dialog.chosen()] == [calibrated]
+    dialog.size.click()
+    assert not dialog.chosen()
+    dialog.rows.topLevelItem(0).setCheckState(0, Qt.Checked)
+    dialog.look.click()
+    assert [c.entry for c in dialog.chosen()] == [calibrated]
+    dialog.size.click()
+    dialog.size.click()
+    assert not dialog.chosen()
+    dialog.rows.topLevelItem(1).setCheckState(0, Qt.Checked)
+    dialog.look.click()
+    assert [c.entry for c in dialog.chosen()] == [blank]
+    dialog.accept()
+    assert calibrated.spacing.x == 0.1 and not calibrated.edits.length
+    assert blank.spacing.x == 0.25 and blank.edits.length == "5"
+
+
 def test_ome_conflict_must_be_confirmed_on_that_image(window, tmp_path):
     files = [tmp_path / "a.tif", tmp_path / "b.tif"]
     for path in files:
@@ -129,10 +179,13 @@ def test_ome_conflict_must_be_confirmed_on_that_image(window, tmp_path):
     assert w.open(files)
     window.calibration.x.setText("0.5")
     window.calibration.override.click()
+    window.calibration.apply_button.click()
     change, = plan(w, size=True)
     assert "confirm" in change.text.lower() and not change.problem
     dialog = ApplyDialog(w, w.current, w.entries[1:])
     dialog.size.click()
+    assert not dialog.chosen()
+    dialog.rows.topLevelItem(0).setCheckState(0, Qt.Checked)
     dialog.accept()
     assert not w.entries[1].patch and w.entries[1].edits.pending
     pick(w, 1)
@@ -155,6 +208,7 @@ def test_apply_cannot_copy_pending_override(window, tmp_path):
     dialog.reject()
     assert not b.changed and not b.patch
     window.calibration.override.click()
+    window.calibration.apply_button.click()
     dialog = ApplyDialog(w, a, [b])
     dialog.size.click()
     dialog.reject()
@@ -199,6 +253,7 @@ def test_saved_profile_reaches_matching_open_images(window, tmp_path):
     window.editor.length.setText("4")
     pick(w, 0)
     window.calibration.x.setText("0.5")
+    window.calibration.apply_button.click()
     profile = saved(info)
     window.settings = Settings().put(profile)
     window.profile_saved(profile, True)
@@ -253,6 +308,7 @@ def test_target_file_suggesting_another_size_is_flagged(window, tmp_path):
     w = window.workspace
     assert w.open(files)
     window.calibration.x.setText("0.281")
+    window.calibration.apply_button.click()
     b, c = plan(w, size=True)
     assert b.caution and "file suggests 0.568" in b.text and not b.problem
     assert not c.caution and "suggests" not in c.text

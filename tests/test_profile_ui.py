@@ -22,12 +22,26 @@ from microfig_studio.ui.library import LibraryDialog, MoveDialog, Pick, RecordDi
 from microfig_studio.ui.theme import px, set_text_size
 
 
+def test_draft_cannot_supply_a_profile_measurement(window, paths):
+    write_tag(paths[0], 0.2)
+    assert window.open_path(paths[0])
+    window.calibration.x.setText("0.25")
+    assert not window.card.save.isEnabled()
+    dialog = RecordDialog(window, True)
+    with pytest.raises(ValueError, match="Apply calibration"):
+        dialog.measure()
+    window.calibration.apply_button.click()
+    assert window.card.save.isEnabled()
+    assert dialog.measure()[0] == Spacing(0.25, 0.25)
+
+
 def test_save_then_reopen_without_clicks(window, paths):
     write_tag(paths[0], 0.2)
     assert window.open_path(paths[0])
     card = window.card
     assert card.name == "No saved profile fits" and not card.save.isEnabled()
     window.calibration.x.setText("0.2")
+    window.calibration.apply_button.click()
     window.editor.length.setText("3")
     dialog = RecordDialog(window, True)
     assert dialog.warning.isHidden()
@@ -54,6 +68,7 @@ def test_save_warns_when_size_disagrees_with_file(window, paths):
     write_tag(paths[0], 0.1351)
     assert window.open_path(paths[0])
     window.calibration.x.setText("1.351")
+    window.calibration.apply_button.click()
     dialog = RecordDialog(window, True)
     assert not dialog.warning.isHidden() and "0.1351" in dialog.warning.text()
 
@@ -63,6 +78,7 @@ def test_confirmed_override_can_be_saved(window, paths):
     assert window.open_path(paths[0])
     window.calibration.x.setText("0.25")
     window.calibration.override.click()
+    window.calibration.apply_button.click()
     dialog = RecordDialog(window, True)
     dialog.store()
     assert window.calibration.profile and window.export_button.isEnabled()
@@ -161,6 +177,7 @@ def test_typed_size_is_kept(window, paths, monkeypatch):
     write_tag(paths[0], 0.2, 32)
     assert window.open_path(paths[0])
     window.calibration.x.setText("0.21")
+    window.calibration.apply_button.click()
 
     def check(dialog):
         assert dialog.size.text() == "0.21" and dialog.fields["source"].text() == "Calibrated manually"
@@ -499,6 +516,7 @@ def styled(window, tmp_path):
     write_tag(tmp_path / "b.tif", 0.2)
     assert window.open_path(tmp_path / "b.tif")
     window.calibration.x.setText("0.2")
+    window.calibration.apply_button.click()
     return window, look, spare
 
 

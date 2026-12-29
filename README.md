@@ -134,7 +134,11 @@ A last part that is only a number or magnification (`001`, `20x`) keeps files ap
 - **Pixel size** updates the current preview as you type. **Apply calibration** makes
   the measurement available for export. **Apply to linked images** includes compatible
   members of this shot in that click. Untick it to apply only to the current image.
-  Each image with a conflicting OME pixel size requires its own confirmation.
+  The footer reports skipped images. Hover over it for filenames and reasons.
+- Linked application preserves other images' different pixel sizes, existing profile
+  choices, unfinished edits and pending confirmations. It skips conflicting acquisition
+  metadata. To replace a calibration deliberately, select the image and apply directly,
+  or review the change in **Apply to…**.
 - Picking a suggested profile also uses the inspector checkbox. In the Profile Manager,
   use the checkbox above **Apply to image** to include the shot. Both actions apply the
   profile and its scale bar preset together.
@@ -152,9 +156,10 @@ the two buttons below the list cover all open images. Their text says which appl
 
 1. **Apply to…** copies pixel size, bar length or appearance from the current image. It lists
    the exact change for every image before anything happens. Untick any you want to leave alone.
-   - Pixel size is off until you tick it. Copy it only between images taken with the same setup and zoom.
-   - Amber images would lose a different pixel size, or their file suggests another one. They
-     start unticked.
+   - Apply the source calibration first to enable pixel-size copying. Bar length and appearance
+     can be copied while the pixel size is still a draft.
+   - Amber rows require an explicit tick to replace a measurement or review a conflict.
+     Images you untick stay excluded when you change the settings to copy.
    - A different image size or contradictory metadata keeps the image's own pixel size.
      Length and appearance can still be copied.
    - A blank length keeps automatic sizing per image. A bar wider than an image is not applied.
@@ -220,7 +225,7 @@ The audit creates no profiles and does not verify pixel integrity.
 
 ### Save a profile once
 
-Open an image, set its verified pixel size, adjust the scale bar, then choose
+Open an image, apply its verified pixel size, adjust the scale bar, then choose
 **Calibrate → Save as profile…**. Choose the microscope and objective from those you
 already use, or type new ones. Typing narrows the list. An objective is a magnification
 and an immersion, such as 40x Oil. The name recorded in the file is shown below it and

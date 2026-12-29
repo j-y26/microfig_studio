@@ -179,9 +179,10 @@ class RecordDialog(QDialog):
         if self.base and self.info:
             # What the file or the user says about this image comes before the profile it starts from.
             self.known, self.origin = self.info.acquisition.spacing, self.info.acquisition.source
-            if self.is_open() and window.editor.spacing:
+            if self.is_open() and window.workspace.current.accepted_spacing:
                 used = window.calibration.candidate
-                self.known, self.origin = window.editor.spacing, used.source if used else "Calibrated manually"
+                self.known = window.workspace.current.accepted_spacing
+                self.origin = used.source if used else "Calibrated manually"
             values.update(source=self.origin or "Calibrated manually", verified_on=None)
         extra = QWidget()
         more = QFormLayout(extra)
@@ -418,9 +419,10 @@ class RecordDialog(QDialog):
         """Return pixel size, image size and file evidence as currently chosen."""
         if self.from_image or self.current.isChecked():
             info = self.window.image.info
-            if self.window.editor.spacing is None:
-                raise ValueError("Set a verified pixel size before saving.")
-            return self.window.editor.spacing, (info.width, info.height), fingerprint(info)
+            spacing = self.window.workspace.current.accepted_spacing
+            if spacing is None:
+                raise ValueError("Apply calibration before saving this image's pixel size.")
+            return spacing, (info.width, info.height), fingerprint(info)
         text = self.size.text().strip()
         spacing = self.known if text == self.shown else None
         if spacing is None:

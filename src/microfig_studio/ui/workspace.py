@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
     QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from ..calibration import CalibrationProfile, Candidate, Spacing
+from ..calibration import Calibration, CalibrationProfile, Candidate, Spacing
 from ..image_io import load_image
 from ..matching import close, contradictions, differences, find, offers
 from ..models import ImageInfo
@@ -87,7 +87,7 @@ class Entry:
     defaults: Edits  # The look on screen when this image was opened
     edits: Edits = None
     saved: Edits = None  # As opened or last exported
-    spacing: Spacing | None = None  # Accepted pixel size
+    spacing: Spacing | None = None  # Live preview, including valid manual drafts
     patch: Annotation | None = None
     reason: str = ""
     result: str = ""
@@ -103,8 +103,29 @@ class Entry:
         return self.edits != self.saved
 
     @property
+    def accepted_spacing(self):
+        """Only applied measurements may leave the preview, even when a draft renders a bar."""
+        if self.edits.manual_draft or self.edits.pending or self.edits.review_ome:
+            return None
+        return self.spacing
+
+    @property
     def ready(self):
-        return self.patch is not None and not self.edits.manual_draft
+        return self.patch is not None and self.accepted_spacing is not None
+
+    def calibration_guard(self, spacing, profile):
+        """Preserve a sibling's decision or work in progress during one-click application."""
+        edits = self.edits
+        if edits.pending:
+            return "awaiting confirmation"
+        if self.accepted_spacing is None:
+            if not edits.review_ome and (edits.x or edits.y or edits.split):
+                return "unfinished calibration"
+        elif self.accepted_spacing != spacing:
+            return "different pixel size"
+        elif edits.profile and (not profile or edits.profile.profile_id != profile.profile_id):
+            return "different profile"
+        return ""
 
     def capture(self, panel, bar):
         edits = Edits.read(panel, bar)
@@ -228,8 +249,7 @@ class Workspace(QWidget):
             profile = next(iter(exact.values()))
             sources = [e for e in members if matches[e].exact
                        and (not e.info.acquisition.spacing or close(profile.spacing, e.info.acquisition.spacing))
-                       and (not e.edits or not e.edits.pending)
-                       and (not e.spacing or e.spacing == profile.spacing)]
+                       and (not e.edits or not e.calibration_guard(profile.spacing, profile))]
             for entry in members:
                 info = entry.info
                 if matches[entry].exact:
@@ -440,10 +460,11 @@ class Workspace(QWidget):
         """Copy an accepted measurement once, using the inspector's scope."""
         source = self.current
         self.capture()
-        if self.busy or not source or source.spacing is None or source.edits.profile:
+        if self.busy or not source or source.accepted_spacing is None or source.edits.profile:
             return
         linked = self.owner.calibration.linked_images.isChecked()
         self.apply_to_shot(linked)
+        self.owner.show_profile()
 
     def apply_profile(self, profile, candidate, *, linked, look):
         self.capture()
@@ -458,11 +479,22 @@ class Workspace(QWidget):
         if linked:
             targets += [e for e in self.members(source.shot) if e is not source]
         skipped, pending = [], []
+        spacing = candidate.spacing if profile else source.accepted_spacing
         for entry in targets:
-            problem = mismatch(source, entry, check_profile=False) if entry is not source else ""
-            if problem:
-                skipped.append(f"{self.label(entry)} · {problem}")
-                continue
+            if entry is not source:
+                problem = mismatch(source, entry, check_profile=False) or entry.calibration_guard(spacing, profile)
+                if profile and not problem:
+                    problem = ", ".join(contradictions(profile, entry.info, candidate))
+                # A linked click cannot authorize an override on a different file.
+                meta = entry.info.acquisition
+                if not problem and meta.spacing and entry.accepted_spacing is None:
+                    recorded = Candidate(entry.info, meta.spacing, meta.source)
+                    proposed = Candidate(entry.info, spacing, "Shared calibration")
+                    if Calibration((recorded, proposed)).conflict:
+                        problem = "conflicting OME pixel size"
+                if problem:
+                    skipped.append(f"{self.label(entry)} · {problem}")
+                    continue
             if profile:
                 choice = candidate if entry is source else profile.for_image(
                     entry.info, history=candidate.history, crop_size=candidate.crop_size)
@@ -472,8 +504,7 @@ class Workspace(QWidget):
                 edits = replace(entry.edits, profile=profile, candidate=choice,
                                 pending=not confirmed, review_ome=False, manual_draft=False)
                 self.evaluate(entry, edits, preset=look)
-            elif (entry is not source and (entry.spacing != source.spacing or entry.edits.profile
-                                          or entry.edits.manual_draft)):
+            elif entry is not source and entry.accepted_spacing is None:
                 self.evaluate(entry, copy_size(source, entry.edits, entry.info))
             self.paint_row(entry)
             if entry.edits.pending:
@@ -485,7 +516,8 @@ class Workspace(QWidget):
             self.owner.update_annotation()
         if skipped or pending:
             details = skipped + [f"{name} · Confirm size" for name in pending]
-            self.owner.notify("Review calibration for " + ", ".join(details), "\n".join(details))
+            self.owner.notify(f"Calibration · {len(skipped)} skipped · {len(pending)} awaiting confirmation",
+                              "\n".join(details))
 
     def share(self):
         for entry, linked in self.linked.items():
