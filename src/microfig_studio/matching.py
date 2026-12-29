@@ -4,12 +4,11 @@ from dataclasses import replace
 import re
 from typing import NamedTuple
 
-from .calibration import CalibrationProfile, Candidate, Fingerprint, Spacing
+from .calibration import CalibrationProfile, Candidate, Fingerprint, Spacing, spacings_agree
 from .models import ImageInfo
 
 # Coarser resolution tags are print settings such as 300 dpi (85 µm/px).
 PRINT_LIMIT = 10
-TOLERANCE = 0.01
 CALCULATED = "Calculated from"  # Start of the source of a pixel size nobody measured
 _NAMES = {"instrument": "microscope", "device": "camera", "objective": "objective",
           "binning": "binning", "zoom": "zoom"}
@@ -93,8 +92,7 @@ def agreement(profile: CalibrationProfile, info: ImageInfo) -> list[str]:
 
 def close(a: Spacing, b: Spacing) -> bool:
     """Compare the axes known in both, allowing small recalibrations."""
-    pairs = [(a.x, b.x)] + ([(a.y, b.y)] if a.y and b.y else [])
-    return all(abs(p - q) <= TOLERANCE * max(p, q) for p, q in pairs)
+    return spacings_agree(a, b)
 
 
 def rescanned(profile: CalibrationProfile, info: ImageInfo) -> bool:

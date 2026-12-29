@@ -407,6 +407,33 @@ def test_defaults(ready):
         "Scale bar: 5 µm (20 px) · Pixel size: 0.25 µm/px, calibrated manually")
 
 
+@pytest.mark.parametrize("requested, rendered, width", [("625", "750", 3), ("125", "250", 1)])
+def test_review_reports_requested_and_rendered_lengths(window, ready, requested, rendered, width):
+    window.editor.units.setCurrentText("nm")
+    window.editor.length.setText(requested)
+    expected = f"{requested} nm ({width} px) · {rendered} nm rendered"
+    single = ExportDialog(ready)
+    batch = all_images(ready)
+    row = batch.rows.topLevelItem(0)
+    assert expected in single.note.text() and expected in row.text(2)
+    if width == 1:
+        assert "below one pixel" in row.text(2)
+        assert row.foreground(2).color().name() == "#f1be75"
+    assert window.editor.length.text() == requested
+    output = single.ready()[0].target
+    single.accept()
+    assert np.count_nonzero(tif.imread(output).any(axis=0)) == width
+
+
+def test_review_preserves_unknown_y_and_spacing_precision(window, tmp_path):
+    from test_metadata import write_ome
+    path = tmp_path / "x_only.tif"
+    write_ome(path, 'PhysicalSizeX="0.25000001"')
+    assert window.open_path(path)
+    window.calibration.apply_button.click()
+    assert "X 0.25000001 µm/px, Y unknown" in ExportDialog(window.workspace).note.text()
+
+
 def test_pixel_size_names_its_origin(window, tmp_path):
     from test_matching import saved, write_tag
     from test_metadata import write_ome

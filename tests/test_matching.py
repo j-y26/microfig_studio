@@ -8,7 +8,7 @@ import pytest
 import tifffile as tif
 from test_metadata import write_ome
 
-from microfig_studio.calibration import CalibrationProfile, Spacing
+from microfig_studio.calibration import Calibration, CalibrationProfile, Candidate, Spacing, convert_length
 from microfig_studio.image_io import inspect_image
 from microfig_studio.matching import contradictions, evidence_for, find, fingerprint, lens_label, split_lens, suggest_lens
 from microfig_studio.metadata import Acquisition
@@ -32,6 +32,38 @@ def write_camera(path, size=64):
 def saved(info, name="Saved", spacing=None):
     return CalibrationProfile(name, "Test", spacing or Spacing(0.5, 0.5), "Test",
                               (info.width, info.height), fingerprint=fingerprint(info))
+
+
+@pytest.mark.parametrize("axis", ["x", "y"])
+@pytest.mark.parametrize("value, agrees", [
+    (0.49500000000000005, True), (0.495, True), (0.49499999999999994, False),
+])
+def test_matching_and_calibration_share_inclusive_boundary(paths, axis, value, agrees):
+    # The three values display alike at six significant figures. Use the original
+    # values to exercise each axis independently.
+    reference = Spacing(0.5, 0.5)
+    measured = Spacing(value, 0.5) if axis == "x" else Spacing(0.5, value)
+    info = write_tag(paths[0], 0.5)
+    profile = saved(info, spacing=reference)
+    current = replace(info, acquisition=Acquisition(spacing=measured))
+    candidates = (Candidate(current, measured, "File"), profile.for_image(current, history="unchanged"))
+    assert bool(find([profile], current).exact) == agrees
+    assert Calibration(candidates).conflict == (not agrees)
+    assert Calibration(candidates[::-1]).conflict == (not agrees)
+
+
+def test_equivalent_units_and_unknown_axis(paths):
+    info = write_tag(paths[0], 0.5)
+    profile = saved(info)
+    for value, unit in [(495, "nm"), (0.495, "µm"), (0.000495, "mm")]:
+        x = convert_length(value, unit)
+        current = replace(info, acquisition=Acquisition(spacing=Spacing(x, 0.5)))
+        assert find([profile], current).exact == (profile,)
+        # Without a Y measurement, X can agree but the evidence is incomplete.
+        partial = replace(info, acquisition=Acquisition(spacing=Spacing(x)))
+        assert find([profile], partial) == ((), (profile,))
+        assert partial.acquisition.spacing.y is None
+    assert convert_length(5, "mm") == 1_000_000 * convert_length(5, "nm")
 
 
 def test_resolution_tag_only_recognises(paths):

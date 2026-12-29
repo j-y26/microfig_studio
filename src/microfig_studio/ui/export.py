@@ -317,14 +317,25 @@ class ExportDialog(QDialog):
         if not source[:2].isupper():  # Keep acronyms such as OME
             source = source[0].lower() + source[1:]
         length = f"{format_length(convert_length(bar.requested_um, 'µm', unit))} {unit} ({bar.width_px} px)"
+        if bar.effective_um != bar.requested_um:
+            effective = convert_length(bar.effective_um, "µm", unit)
+            length += f" · {format_length(effective)} {unit} rendered"
         spacing = entry.spacing
-        pixel = f"{spacing.x:.6g}" + (f" × {spacing.y:.6g}" if spacing.anisotropic and spacing.y else "")
-        text = (f"{length} · {pixel} µm/px, {source}" if brief else
-                f"Scale bar: {length} · Pixel size: {pixel} µm/px, {source}")
+        pixel = format_length(spacing.x)
+        if spacing.y is None:
+            pixel = f"X {pixel} µm/px, Y unknown"
+        elif spacing.anisotropic:
+            pixel += f" × {format_length(spacing.y)} µm/px"
+        else:
+            pixel += " µm/px"
+        text = (f"{length} · {pixel}, {source}" if brief else
+                f"Scale bar: {length} · Pixel size: {pixel}, {source}")
         if bar.target_px < 1:
             text += " · rounded from below one pixel"
         existing = output.existing(overlay)
-        return ("Exists, will ask · " + text, "#f1be75") if existing else (text, "#a2aebb")
+        if existing:
+            text = "Exists, will ask · " + text
+        return text, "#f1be75" if existing or bar.target_px < 1 else "#a2aebb"
 
     def edit_name(self, row, column):
         if column == 1:

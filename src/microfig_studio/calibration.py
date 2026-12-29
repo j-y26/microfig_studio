@@ -77,6 +77,20 @@ class Spacing:
         return cls(x, y)
 
 
+def spacings_agree(*spacings: Spacing) -> bool:
+    """Allow a spread of at most 1% of the largest known value on each axis."""
+    for axis in ("x", "y"):
+        values = [getattr(spacing, axis) for spacing in spacings]
+        known = [value for value in values if value is not None]
+        if len(known) < 2:
+            continue
+        # Compare decimal endpoints directly. Float subtraction can push a pair
+        # such as 0.495 and 0.5 just outside the inclusive boundary.
+        if Fraction(str(min(known))) * 100 < Fraction(str(max(known))) * 99:
+            return False
+    return True
+
+
 @dataclass(frozen=True)
 class Candidate:
     """One confirmed source for a specific image. Direct entry is per-image only."""
@@ -221,13 +235,7 @@ class Calibration:
 
     @property
     def conflict(self) -> bool:
-        """Compare the full spread on each known axis against 1% of its maximum."""
-        for axis in ("x", "y"):
-            values = [getattr(c.spacing, axis) for c in self.candidates]
-            known = [Fraction(str(v)) for v in values if v is not None]
-            if known and min(known) * 100 < max(known) * 99:
-                return True
-        return False
+        return not spacings_agree(*(candidate.spacing for candidate in self.candidates))
 
     @property
     def effective(self) -> Candidate:

@@ -189,8 +189,9 @@ One window covers one or many images. Nothing is written until you confirm it.
   It starts unticked every time. If a full-size PNG exceeds Qt’s image reading
   limit, the export window flags that image before writing. Untick the option
   to export its TIFF alone, or continue with the other ready images.
-- The note shows the bar length, the pixel size and where that size came from: a profile, the
-  file, or **calibrated manually** when you typed it.
+- Export review shows the requested length, width in source pixels and calibration source.
+  When rounding changes the physical length, the rendered length appears alongside the
+  request in the same unit. An amber warning flags requests below one source pixel.
 - Images that are not ready are listed with the reason. Untick any you want to leave out.
 
 MicroFig checks the original against the SHA-256 digest recorded when it opened.
@@ -211,8 +212,9 @@ For supported single-plane OME RGB images, physical pixel sizes in nm, µm or
 mm are offered for confirmation. [OME 2015-01](https://www.openmicroscopy.org/Schemas/Documentation/Generated/OME-2015-01/ome_xsd.html)
 and [OME 2016-06](https://www.openmicroscopy.org/Schemas/Documentation/Generated/OME-2016-06/ome_xsd.html)
 default omitted physical-size units to µm. Missing Y spacing stays unknown.
-An override differing by more than 1% of the larger known value on either
-axis requires confirmation. Inspect warnings about inconsistent lens metadata.
+Profile matching and calibration checks allow up to and including 1% of the larger
+value on each jointly known axis. Larger differences require confirmation for an override.
+Inspect warnings about inconsistent lens metadata.
 If OME instrument, objective or detector links are ambiguous, MicroFig omits
 the uncertain fields and leaves profile selection to you. The **From a TIFF…**
 profile picker checks that the pixels decode before opening the profile form.
