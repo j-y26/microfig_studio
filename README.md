@@ -43,14 +43,15 @@ already open. No edits are written to the source.
 
 | Control | Action |
 | --- | --- |
-| H, then drag | Pan. Middle-button drag works with either tool. |
+| H, then drag | Pan. Middle-button drag works with any tool. |
+| C, then drag | **Calibrate from reference**. Hold Shift to snap in 45° steps. Esc cancels the drag or leaves the tool. |
 | Z, then click | Zoom in. Alt-click zooms out. |
 | Right edge | **Info**, **Calibrate** and **Scale bar** open their panel. Click the open one again to hide it. An amber dot means the image needs a pixel size or a confirmation. |
 | B | Open the scale bar panel |
 | Ctrl+W | Close the current image |
 | Ctrl+Shift+W | Close all images |
 | Wheel | Zoom around the pointer |
-| Double-click or Ctrl+0 | Fit and follow window size |
+| Ctrl+0 or double-click with Pan or Zoom | Fit and follow window size |
 | Ctrl+1 | One source pixel per physical display pixel |
 | **View → Text size** | Make all text and panels smaller or larger, from 90 to 150%. Kept for later sessions. Images and exports do not change. |
 | I | Show or hide the right panel |
@@ -202,6 +203,28 @@ path. Review those paths before retrying. The image stays unexported. Other imag
 continue, and stopping keeps finished files. Your folder, format and pattern are remembered.
 
 ## Calibration evidence
+
+### Calibrate from reference
+
+Choose the ruler with a gear on the left or press **C** on the canvas. Trace a known
+distance in the source image, such as an existing scale bar. Drag either endpoint to
+refine the line. Hold **Shift** for horizontal, vertical or 45° lines. Zoom and pan do
+not change the source pixel count. If the canvas suggests it, zoom in and trace again for
+a more precise length. The trace is temporary and never appears in exports.
+
+Enter the **Known distance** and its unit. Correct **Reference length** in pixels if
+needed. The canvas label shows the traced length and the calculation uses the edited
+value. You can also enter the length without drawing. For example, 50 µm across
+200 pixels gives 0.25 µm/px.
+
+One reference in any direction sets both axes, because pixels are assumed to be square.
+The calibration source records this. Tick **Non-square pixels** if the pixel height
+differs from its width. X and Y then each need a reference, as in manual entry. Trace one
+horizontal and one vertical line, in either order. Lines within 2° of an axis count.
+Leave the Y distance empty if it is the same as X. **Clear reference** discards the
+lengths of both axes.
+**Apply calibration** uses the usual linked-image and conflict checks. Leaving the tool
+before applying discards the reference inputs and keeps the previous calibration.
 
 The **Calibration** panel lists the microscope, objective, zoom, image size, field,
 camera and binning of the open image. **More details** holds lens NA and the

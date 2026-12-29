@@ -77,6 +77,14 @@ class Spacing:
         return cls(x, y)
 
 
+def reference_spacing(distance: float, unit: str, pixels: float, limit: float) -> float:
+    """Convert a known distance across a source-pixel span into µm/px."""
+    _positive(pixels, "Reference length")
+    if pixels > limit:
+        raise ValueError("Reference length exceeds the image in this direction.")
+    return _scaled(convert_length(distance, unit), 1, pixels)
+
+
 def spacings_agree(*spacings: Spacing) -> bool:
     """Allow a spread of at most 1% of the largest known value on each axis."""
     for axis in ("x", "y"):

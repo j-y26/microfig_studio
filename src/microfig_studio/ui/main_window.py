@@ -16,7 +16,7 @@ from ..image_io import load_image
 from ..matching import Matches, find, offers
 from ..profiles import TEXT_SIZES, load, save
 from ..rendering import format_length
-from .editor import CalibrationEditor, ScaleBarEditor
+from .editor import CalibrationEditor, ReferencePanel, ScaleBarEditor
 from .export import ExportDialog
 from .library import LibraryDialog, RecordDialog
 from .profile_card import ProfileCard
@@ -124,13 +124,16 @@ class MainWindow(QMainWindow):
         tools.addWidget(rule)
         self.pan = button("", "Pan (H) · Drag to move", symbol="pan")
         self.magnifier = button("", "Zoom (Z) · Alt-click to zoom out", symbol="zoom")
+        self.reference_tool = button("", "Calibrate from reference (C) · Shift snaps to 45°", symbol="reference")
+        self.reference_tool.setEnabled(False)
         self.tool_group = QButtonGroup(self)
-        for tool in (self.pan, self.magnifier):
+        for tool in (self.pan, self.magnifier, self.reference_tool):
             tool.setCheckable(True)
             self.tool_group.addButton(tool)
             tools.addWidget(tool)
         self.pan.setChecked(True)
         self.magnifier.toggled.connect(self.viewer.set_zoom_tool)
+        self.reference_tool.toggled.connect(self.set_reference_tool)
         tools.addStretch()
         body.addWidget(self.tools)
         body.addWidget(self.workspace)
@@ -167,14 +170,16 @@ class MainWindow(QMainWindow):
         for key, action in [("Ctrl+O", self.choose), ("Ctrl+0", self.viewer.fit),
                             ("Ctrl+W", self.close_current), ("Ctrl+Shift+W", self.close_all),
                             ("Ctrl+1", self.viewer.native), ("H", self.pan.click), ("B", self.edit_bar),
-                            ("Z", self.magnifier.click), ("I", self.toggle_info),
+                            ("Z", self.magnifier.click), ("C", self.reference_tool.click), ("I", self.toggle_info),
                             ("Tab", self.toggle_focus), ("Ctrl++", lambda: self.viewer.zoom(1.25)),
                             ("Ctrl+-", lambda: self.viewer.zoom(0.8))]:
             # Editing fields need ordinary Tab navigation and letter keys.
-            if key in ("H", "Z", "B", "I", "Tab"):
+            if key in ("H", "Z", "C", "B", "I", "Tab"):
                 QShortcut(key, self.viewer, activated=action, context=Qt.WidgetShortcut)
             else:
                 QShortcut(key, self, activated=action)
+        self.escape_reference = QShortcut("Escape", self, activated=self.cancel_reference)
+        self.escape_reference.setEnabled(False)
         self.viewer.setFocus()  # Canvas keys work from the start
 
     def make_view_menu(self):
@@ -286,7 +291,14 @@ class MainWindow(QMainWindow):
         self.card.adding.connect(self.add_profile)
         self.card.cropped.connect(lambda profile: LibraryDialog(self, True, profile).exec())
         self.card.chosen.connect(self.choose_profile)
-        self.calibration.layout().insertWidget(0, self.card)
+        self.calibration.standard.layout().insertWidget(0, self.card)
+        self.reference = ReferencePanel()
+        self.reference.hide()
+        self.calibration.layout().insertWidget(0, self.reference)
+        self.viewer.reference_drawn.connect(self.reference.drawn)
+        self.reference.cleared.connect(self.viewer.clear_reference)
+        self.reference.changed.connect(self.calibration.apply_button.setEnabled)
+        self.calibration.reference_requested.connect(self.apply_reference)
         appearance = self.editor.layout()
         appearance.insertLayout(appearance.indexOf(self.editor.main), self.preset_buttons())
         self.calibration.spacing_changed.connect(
@@ -377,6 +389,42 @@ class MainWindow(QMainWindow):
         layout.addStretch()
         return rail
 
+    def set_reference_tool(self, enabled):
+        """Reference drawing is available only while its calibration controls are visible."""
+        panel = self.calibration
+        self.viewer.set_reference_tool(enabled)
+        self.escape_reference.setEnabled(enabled)
+        panel.standard.setVisible(not enabled)
+        self.reference.setVisible(enabled)
+        panel.next_button.setVisible(not enabled)
+        if enabled:
+            self.open_tab(self.calibration_tab)
+            self.reference.start(self.image.info)
+            panel.apply_button.show()
+            self.viewer.setFocus()
+        else:
+            self.reference.info = None
+            panel.apply_button.setVisible(panel.profile is None)
+            panel.apply_button.setEnabled(panel.reviewing_ome or (self.editor.spacing is not None and not panel.profile))
+            self.subtitle.setText(self.panels[self.calibration_tab][1])
+
+    def cancel_reference(self):
+        if self.viewer.anchor is not None:
+            self.viewer.anchor = None
+            self.viewer.update()
+        else:
+            self.pan.click()
+
+    def apply_reference(self):
+        """Keep conflict handling and one-time sharing in the existing calibration workflow."""
+        candidate = self.reference.candidate
+        if candidate is None or candidate.image is not self.image.info:
+            return
+        self.pan.click()
+        self.calibration.apply_profile(None, candidate, manual_draft=True)
+        if not self.calibration.pending:
+            self.calibration.apply_calibration()
+
     def press_tab(self, tab):
         """A second click on the open panel hides it."""
         if tab is self.tab and not self.inspector.isHidden():
@@ -402,12 +450,14 @@ class MainWindow(QMainWindow):
 
     def select_tab(self, selected):
         # Navigation never resets measurements, appearance or the live layer.
+        if self.reference_tool.isChecked() and selected is not self.calibration_tab:
+            self.pan.click()
         self.tab = selected
         self.show_open_tab()
         opened = self.image is not None
         title, subtitle, empty = self.panels[selected]
         self.heading.setText(title)
-        self.subtitle.setText(subtitle)
+        self.subtitle.setText("Calibrate from reference" if self.reference_tool.isChecked() else subtitle)
         self.empty_text.setText(empty)
         self.empty.setVisible(not opened)
         self.editor.setVisible(opened and selected is self.bar_tab)
@@ -489,6 +539,7 @@ class MainWindow(QMainWindow):
 
     def show_empty(self):
         """Return to the empty canvas after the last image closes. Keep the look for the next one."""
+        self.reference_tool.setEnabled(False)
         self.image = self.editor.info = self.editor.annotation = None
         self.matches = Matches()
         self.viewer.set_frame(QImage())
@@ -510,12 +561,16 @@ class MainWindow(QMainWindow):
         self.fit_button.setStyleSheet("color: #73e3cc;" if fitting else "")
 
     def toggle_info(self):
+        if self.reference_tool.isChecked():
+            self.pan.click()
         if not self.focus_mode:
             self.inspector.setVisible(self.inspector.isHidden())
             self.show_open_tab()
 
     def toggle_focus(self):
         if not self.focus_mode:
+            if self.reference_tool.isChecked():
+                self.pan.click()
             self.was_open = not self.inspector.isHidden()
         self.focus_mode = not self.focus_mode
         self.header.setVisible(not self.focus_mode)
@@ -554,6 +609,9 @@ class MainWindow(QMainWindow):
         except (OSError, ValueError, MemoryError) as error:
             QMessageBox.warning(self, "Cannot open TIFF", str(error) or "Insufficient memory.")
             return False
+        if self.reference_tool.isChecked():
+            self.pan.click()
+        self.reference_tool.setEnabled(True)
         self.image = image
         self.used = True
         info = image.info

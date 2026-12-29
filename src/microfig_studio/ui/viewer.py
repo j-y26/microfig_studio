@@ -1,8 +1,10 @@
 """A single image canvas with a source-pixel origin and uniform scale."""
 
+from math import atan2, pi
+
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QImage, QPainter
+from PySide6.QtCore import QLineF, QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QImage, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
 from ..models import Image
@@ -52,6 +54,7 @@ def preview(image: Image, limits: tuple[int, int] = (0, 65535)) -> QImage:
 
 class Viewer(QWidget):
     zoom_changed = Signal(float, bool)
+    reference_drawn = Signal(QLineF)
 
     def __init__(self):
         super().__init__()
@@ -62,11 +65,17 @@ class Viewer(QWidget):
         self.fitting = True
         self.drag = None
         self.zoom_tool = False
+        self.reference_tool = False
+        self.reference = QLineF()
+        self.anchor = None
+        self.tracing = QLineF()
+        self.imprecise = False
         self.setMinimumSize(240, 160)
         self.setFocusPolicy(Qt.StrongFocus)
 
     def set_frame(self, frame: QImage):
         self.annotation = None
+        self.clear_reference()
         self.frame = frame
         self.drag = None
         self.set_zoom_tool(self.zoom_tool)
@@ -75,7 +84,53 @@ class Viewer(QWidget):
     def set_zoom_tool(self, enabled: bool):
         self.zoom_tool = enabled
         self.setCursor(Qt.ArrowCursor if self.frame.isNull() else
-                       Qt.CrossCursor if enabled else Qt.OpenHandCursor)
+                       Qt.CrossCursor if enabled or self.reference_tool else Qt.OpenHandCursor)
+
+    def set_reference_tool(self, enabled):
+        self.reference_tool = enabled
+        self.drag = None
+        self.setMouseTracking(enabled)  # Show which end a click would move
+        self.clear_reference()
+        self.set_zoom_tool(self.zoom_tool)
+
+    def clear_reference(self):
+        self.reference = QLineF()
+        self.anchor = None
+        self.update()
+
+    def fixed_end(self, position):
+        """Near an end of the traced line, return the opposite end, which stays in place."""
+        if self.reference.isNull():
+            return None
+        point = (position - self.origin) / self.scale
+        near, far = sorted((self.reference.p1(), self.reference.p2()), key=lambda p: QLineF(point, p).length())
+        return far if QLineF(point, near).length() * self.scale <= px(8) else None
+
+    def hover(self, position):
+        self.setCursor(Qt.CrossCursor if self.fixed_end(position) is None else Qt.PointingHandCursor)
+
+    def trace(self, event):
+        """Project onto the closest 45° direction in source coordinates, then clip to the image."""
+        point = (event.position() - self.origin) / self.scale
+        dx, dy = (point - self.anchor).toTuple()
+        if event.modifiers() & Qt.ShiftModifier:
+            direction = round(atan2(dy, dx) / (pi / 4)) % 4
+            if direction == 0:
+                dy = 0
+            elif direction == 2:
+                dx = 0
+            else:
+                sign = 1 if direction == 1 else -1
+                dx = (dx + sign * dy) / 2
+                dy = sign * dx
+        # Clip the whole vector so snapping is preserved even at the edge.
+        fraction = 1
+        for start, delta, limit in ((self.anchor.x(), dx, self.frame.width()),
+                                    (self.anchor.y(), dy, self.frame.height())):
+            if delta:
+                fraction = min(fraction, ((limit if delta > 0 else 0) - start) / delta)
+        self.tracing = QLineF(self.anchor, self.anchor + QPointF(dx, dy) * fraction)
+        self.update()
 
     def fit(self):
         if self.frame.isNull():
@@ -126,25 +181,74 @@ class Viewer(QWidget):
     def mousePressEvent(self, event):
         if self.frame.isNull():
             return
-        if self.zoom_tool and event.button() == Qt.LeftButton:
+        if self.reference_tool and event.button() == Qt.LeftButton:
+            point = (event.position() - self.origin) / self.scale
+            if not QRectF(self.frame.rect()).contains(point):
+                return
+            far = self.fixed_end(event.position())
+            self.anchor = point if far is None else far
+            self.trace(event)
+        elif self.zoom_tool and event.button() == Qt.LeftButton:
             self.zoom(0.8 if event.modifiers() & Qt.AltModifier else 1.25, event.position())
         elif event.button() in (Qt.LeftButton, Qt.MiddleButton):
             self.drag = event.position()
             self.setCursor(Qt.ClosedHandCursor)
 
     def mouseMoveEvent(self, event):
-        if self.drag is not None:
+        if self.anchor is not None:
+            self.trace(event)
+        elif self.drag is not None:
             self.origin += event.position() - self.drag
             self.drag = event.position()
             self.fitting = False
             self._refresh()
+        elif self.reference_tool and not self.frame.isNull():
+            self.hover(event.position())
 
     def mouseReleaseEvent(self, event):
+        if self.anchor is not None and event.button() == Qt.LeftButton:
+            self.trace(event)
+            self.anchor = None
+            if not self.tracing.isNull():
+                self.reference = self.tracing
+                # One screen pixel then exceeds 1% of the length. Zooming later cannot improve it.
+                self.imprecise = self.reference.length() * self.scale < 100
+                self.reference_drawn.emit(self.reference)
+            self.update()
         self.drag = None
         self.set_zoom_tool(self.zoom_tool)
+        if self.reference_tool and not self.frame.isNull():
+            self.hover(event.position())
 
     def mouseDoubleClickEvent(self, event):
-        self.fit()
+        if not self.reference_tool:
+            self.fit()
+
+    def paint_reference(self, painter):
+        """Draw only on the canvas. The export patch never contains the reference."""
+        line = self.tracing if self.anchor is not None else self.reference
+        if line.isNull():
+            return
+        a, b = (self.origin + p * self.scale for p in (line.p1(), line.p2()))
+        painter.setRenderHint(QPainter.Antialiasing)
+        dark, teal = QColor("#101317"), QColor("#73e3cc")
+        for color, width in ((dark, 4), (teal, 2)):
+            painter.setPen(QPen(color, px(width)))
+            painter.drawLine(a, b)
+        painter.setBrush(dark)
+        for point in (a, b):
+            painter.drawEllipse(point, px(4), px(4))
+        text = f"Trace {line.length():.2f} px"
+        if self.imprecise and self.anchor is None:
+            text += "\nZoom in for a more precise trace"
+        box = painter.fontMetrics().boundingRect(self.rect(), Qt.AlignCenter, text).adjusted(-7, -4, 7, 4)
+        box.moveCenter(((a + b) / 2 - QPointF(0, px(12) + box.height() / 2)).toPoint())
+        box.moveLeft(max(0, min(box.left(), self.width() - box.width())))
+        box.moveTop(max(0, min(box.top(), self.height() - box.height())))
+        painter.setPen(Qt.NoPen)
+        painter.drawRoundedRect(box, 4, 4)
+        painter.setPen(teal)
+        painter.drawText(box, Qt.AlignCenter, text)
 
     def paintEvent(self, event):
         with QPainter(self) as painter:
@@ -178,3 +282,5 @@ class Viewer(QWidget):
                 painter.drawImage(QRectF(bounds.x() + patch.x * self.scale,
                                          bounds.y() + patch.y * self.scale,
                                          w * self.scale, h * self.scale), layer)
+            if self.reference_tool:
+                self.paint_reference(painter)

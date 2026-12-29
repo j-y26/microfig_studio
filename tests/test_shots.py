@@ -689,3 +689,37 @@ def test_late_ome_preserves_typed_length(window, tmp_path):
     window.workspace.reload(window.workspace.current)
     assert window.editor.length.text() == "60000"
     assert "exceeds" in window.editor.message.text() and not window.workspace.current.ready
+
+
+@pytest.mark.parametrize("linked", [True, False])
+def test_reference_uses_existing_calibration_scope(window, shot, linked):
+    a, b, c, _ = shot.entries
+    shot.select(a)
+    window.reference_tool.click()
+    window.reference.distance.setText("20")
+    window.reference.pixels.setText("80")
+    window.calibration.linked_images.setChecked(linked)
+    window.calibration.apply_button.click()
+    assert a.accepted_spacing == Spacing(0.25, 0.25)
+    assert b.accepted_spacing == c.accepted_spacing == (Spacing(0.25, 0.25) if linked else None)
+    window.reference_tool.click()
+    window.reference.distance.setText("10")
+    window.reference.pixels.setText("50")
+    shot.select(b)
+    assert a.accepted_spacing == Spacing(0.25, 0.25) and window.reference.isHidden()
+
+
+def test_reference_ome_conflict_requires_review(window, tmp_path):
+    path = tmp_path / "reference.tif"
+    write_ome(path, 'PhysicalSizeX="0.5" PhysicalSizeY="0.5"')
+    assert window.open_path(path)
+    window.reference_tool.click()
+    window.reference.distance.setText("25")
+    window.reference.pixels.setText("100")
+    panel = window.calibration
+    panel.apply_button.click()
+    assert panel.pending and not window.workspace.current.ready
+    panel.override.click()
+    assert not window.workspace.current.ready
+    panel.apply_button.click()
+    assert window.workspace.current.accepted_spacing == Spacing(0.25, 0.25)

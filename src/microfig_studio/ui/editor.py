@@ -1,15 +1,15 @@
 """Per-image scale bar controls. Only appearance may follow the next image."""
 
-from math import floor, isfinite, log10
+from math import cos, floor, hypot, isfinite, log10, radians
 
-from PySide6.QtCore import Signal, QSignalBlocker, Qt
+from PySide6.QtCore import QLineF, Signal, QSignalBlocker, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractSpinBox, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDoubleSpinBox,
     QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget,
 )
 
-from ..calibration import Calibration, Candidate, Spacing, convert_length
+from ..calibration import Calibration, Candidate, Spacing, convert_length, reference_spacing
 from ..matching import contradictions
 from ..rendering import (
     CORNERS, LENGTHS, SIDES, Style, default_margin_y, font_for, font_key, format_length, installed_fonts, render,
@@ -64,11 +64,179 @@ def number(text, name):
     return value
 
 
+class ReferencePanel(QWidget):
+    """Temporary inputs only. Applying transfers a candidate to the ordinary calibration controls."""
+
+    TILT = 2  # Degrees. Within this, the length differs from its X or Y part by under 0.1%.
+
+    cleared = Signal()
+    changed = Signal(bool)
+
+    def __init__(self):
+        super().__init__()
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        hint = QLabel("Trace a known distance. Shift snaps to 45°.", objectName="muted")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        self.units = choices(["µm", "nm", "mm", "cm"])
+        self.distance, self.pixels = field("Required"), field("Draw or enter pixels")
+        self.distance_y, self.pixels_y = field("Same as X"), field("Draw or enter pixels")
+        self.y_unit = QLabel(objectName="muted")
+        self.labels = [QLabel(), QLabel()]
+        # Y repeats both rows. It is shown only when the pixels are not square.
+        self.vertical = QWidget()
+        below = QVBoxLayout(self.vertical)
+        below.setContentsMargins(0, 0, 0, 0)
+        for box, label, edit, suffix in (
+                (layout, self.labels[0], self.distance, self.units),
+                (layout, self.labels[1], self.pixels, QLabel("px")),
+                (below, QLabel("Known distance in Y"), self.distance_y, self.y_unit),
+                (below, QLabel("Reference length in Y"), self.pixels_y, QLabel("px"))):
+            box.addWidget(label)
+            row = QHBoxLayout()
+            row.addWidget(edit, 1)
+            row.addWidget(suffix)
+            box.addLayout(row)
+        self.distance_y.setAccessibleName("Known distance in Y")
+        self.pixels_y.setAccessibleName("Reference length in Y")
+        layout.addWidget(self.vertical)
+        self.angle = QLabel(objectName="muted")
+        self.angle.setWordWrap(True)
+        layout.addWidget(self.angle)
+        self.non_square = QCheckBox("Non-square pixels")
+        self.non_square.setToolTip("Only if the pixel height differs from its width. Needs a reference along X and Y.")
+        layout.addWidget(self.non_square)
+        self.clear_button = QPushButton("Clear reference")
+        self.clear_button.clicked.connect(self.clear)
+        layout.addWidget(self.clear_button)
+        layout.addWidget(QLabel("Pixel size", objectName="heading"))
+        self.result = QLabel()
+        self.result.setWordWrap(True)
+        layout.addWidget(self.result)
+        self.info = self.candidate = None
+        self.line, self.shown = QLineF(), ""
+        for edit in (self.distance, self.pixels, self.distance_y, self.pixels_y):
+            edit.textChanged.connect(self.calculate)
+        self.units.currentTextChanged.connect(self.y_unit.setText)
+        self.units.currentTextChanged.connect(self.calculate)
+        self.y_unit.setText(self.units.currentText())
+        self.non_square.toggled.connect(self.split)
+        self.split(False)
+
+    def clear(self):
+        """Discard the traced and typed lengths. The known distance usually stays valid."""
+        self.line, self.shown = QLineF(), ""
+        self.pixels.clear()
+        self.pixels_y.clear()
+        self.describe()
+        self.cleared.emit()
+        self.calculate()
+
+    def start(self, info):
+        self.info = None
+        self.distance.clear()
+        self.distance_y.clear()
+        self.units.setCurrentText("µm")
+        self.non_square.setChecked(False)
+        self.info = info
+        self.clear()
+
+    def direction(self):
+        """The axis that the traced line follows, allowing for a slightly tilted hand-drawn line."""
+        angle = self.line.angle() % 180
+        if self.line.isNull():
+            return ""
+        return "X" if min(angle, 180 - angle) <= self.TILT else "Y" if abs(angle - 90) <= self.TILT else ""
+
+    def describe(self):
+        if self.line.isNull():
+            self.angle.setText("Angle —")
+            return
+        # From -90 to 90, so that a slight tilt reads as -0.4 and not 179.6.
+        angle = 90 - (90 - self.line.angle()) % 180
+        text = f"Angle {round(angle, 1) + 0.0:.1f}°"
+        if self.non_square.isChecked():
+            axis = self.direction()
+            text += f" · used for {axis}" if axis else " · not used. Trace along X or Y."
+        self.angle.setText(text)
+
+    def drawn(self, line):
+        self.line = line
+        self.shown = format_length(float(f"{line.length():.9g}"))
+        axis = self.direction() if self.non_square.isChecked() else "X"
+        edit = {"X": self.pixels, "Y": self.pixels_y}.get(axis)
+        if edit:
+            with QSignalBlocker(edit):
+                edit.setText(self.shown)
+                edit.setCursorPosition(0)
+        self.describe()
+        self.calculate()
+
+    def split(self, on):
+        """Square pixels need one length in any direction. Otherwise X and Y are measured separately."""
+        for label, edit, title in zip(self.labels, (self.distance, self.pixels),
+                                      ("Known distance", "Reference length")):
+            title += " in X" if on else ""
+            label.setText(title)
+            edit.setAccessibleName(title)
+        self.vertical.setVisible(on)
+        with QSignalBlocker(self.distance), QSignalBlocker(self.pixels), \
+                QSignalBlocker(self.distance_y), QSignalBlocker(self.pixels_y):
+            if on and self.shown and self.pixels.text() == self.shown and self.direction() != "X":
+                # The traced length belongs to Y, or to neither axis if it is diagonal.
+                self.pixels.clear()
+                if self.direction() == "Y":
+                    self.pixels_y.setText(self.shown)
+            elif not on:
+                if not self.pixels.text():
+                    self.pixels.setText(self.pixels_y.text())
+                    self.distance.setText(self.distance_y.text() or self.distance.text())
+                self.distance_y.clear()
+                self.pixels_y.clear()
+        self.describe()
+        self.calculate()
+
+    def measure(self, distance, pixels, limit, axis=""):
+        """Return one pixel size and how it was obtained."""
+        name = f" in {axis}" if axis else ""
+        length = number(distance, f"known distance{name}")
+        span = number(pixels, f"reference length{name}")
+        unit = self.units.currentText()
+        return (reference_spacing(length, unit, span, limit),
+                f"{axis} {format_length(length)} {unit} over {format_length(span)} px".strip())
+
+    def calculate(self):
+        if not self.info:
+            return
+        self.candidate = None
+        try:
+            w, h = self.info.width, self.info.height
+            distance = self.distance.text()
+            if self.non_square.isChecked():
+                tilt = cos(radians(self.TILT))
+                x, source = self.measure(distance, self.pixels.text(), w / tilt, "X")
+                y, other = self.measure(self.distance_y.text() or distance, self.pixels_y.text(), h / tilt, "Y")
+                source += f", {other}"
+                shown = f"X {x:.9g} µm/px\nY {y:.9g} µm/px"
+            else:
+                # The margin only absorbs the rounding of a corner-to-corner trace.
+                x, source = self.measure(distance, self.pixels.text(), hypot(w, h) * (1 + 1e-8))
+                y, source = x, source + " (square pixels)"
+                shown = f"{x:.9g} µm/px"
+            self.candidate = Candidate(self.info, Spacing(x, y), f"Reference calibration · {source}")
+            self.result.setText(f"{shown}\nField {x * w:.6g} × {y * h:.6g} µm")
+        except ValueError as error:
+            self.result.setText(str(error))
+        self.changed.emit(self.candidate is not None)
+
+
 class CalibrationEditor(QWidget):
     """Own the per-image measurement independently of the appearance controls."""
 
     spacing_changed = Signal(object)
     apply_requested = Signal()
+    reference_requested = Signal()
 
     def __init__(self):
         super().__init__()
@@ -76,6 +244,11 @@ class CalibrationEditor(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(14)
         self.info = self.profile = self.detected = self.pending = None
+        self.standard = QWidget()
+        layout.addWidget(self.standard)
+        layout = QVBoxLayout(self.standard)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(14)
         layout.addWidget(QLabel("Acquisition", objectName="heading"))
         self.setup, self.more = QFormLayout(), QFormLayout()
         for form in (self.setup, self.more):
@@ -153,6 +326,7 @@ class CalibrationEditor(QWidget):
         self.override = QPushButton("Confirm override", objectName="action")
         self.override.clicked.connect(self.confirm_override)
         layout.addWidget(self.override)
+        layout = self.layout()
         self.linked_images = QCheckBox()
         self.linked_images.setChecked(True)
         self.linked_images.setToolTip("Include other images in this shot when applying calibration or choosing a suggested profile.")
@@ -178,6 +352,9 @@ class CalibrationEditor(QWidget):
         self.shot_warning.setVisible(bool(text))
 
     def apply_calibration(self):
+        if self.standard.isHidden():
+            self.reference_requested.emit()
+            return
         if self.reviewing_ome:
             self.apply_profile(None, self.detected)
         elif self.manual_draft:

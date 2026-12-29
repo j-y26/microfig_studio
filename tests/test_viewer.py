@@ -3,10 +3,12 @@
 import numpy as np
 import pytest
 import tifffile as tif
-from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
+from PySide6.QtCore import QLineF, QMimeData, QPoint, QPointF, Qt, QUrl
 from PySide6.QtGui import QDragEnterEvent, QDropEvent, QWheelEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QFileDialog, QMessageBox
+from PySide6.QtWidgets import QFileDialog, QLabel, QMessageBox
+
+from microfig_studio.profiles import TEXT_SIZES
 
 
 @pytest.mark.parametrize("rgb", [False, True])
@@ -222,3 +224,167 @@ def test_live_range_and_keep_for_next_image(window, paths, qt):
     window.keep_range.click()
     assert window.close_all() and window.open_path(other)
     assert window.limits == (0, 4095) and "(kept)" not in window.status.text()
+
+
+def test_reference_trace_and_cancel(window, paths, qt):
+    assert not window.reference_tool.isEnabled()
+    tif.imwrite(paths[0], np.zeros((256, 512), "u1"), metadata=None)
+    assert window.open_path(paths[0])
+    view, ref = window.viewer, window.reference
+    view.setFocus()
+    QTest.keyClick(view, Qt.Key_C)
+    qt.processEvents()
+    assert ref.isVisible() and view.reference_tool
+    ref.distance.setText("10")
+    view.native()
+    start = view.rect().center() - QPoint(50, 0)
+    end = start + QPoint(100, 4)
+    QTest.mousePress(view, Qt.LeftButton, Qt.NoModifier, start)
+    QTest.mouseRelease(view, Qt.LeftButton, Qt.ShiftModifier, end)
+    line = view.reference
+    assert line.dy() == 0 and line.length() == pytest.approx(100 / view.scale)
+    assert ref.candidate.spacing.x == pytest.approx(10 / line.length())
+    assert ref.candidate.spacing.y == ref.candidate.spacing.x
+    assert "square pixels" in ref.candidate.source
+    assert not window.workspace.current.spacing and view.annotation is None
+    view.zoom(2)
+    assert view.reference == line
+    handle = (view.origin + line.p2() * view.scale).toPoint()
+    QTest.mousePress(view, Qt.LeftButton, Qt.NoModifier, handle)
+    QTest.mouseRelease(view, Qt.LeftButton, Qt.ShiftModifier, handle + QPoint(20, 1))
+    assert view.reference.p1() == line.p1() and view.reference.length() > line.length()
+    ref.pixels.setText("40")
+    assert ref.candidate.spacing.x == 0.25
+    QTest.mousePress(view, Qt.LeftButton, Qt.NoModifier, start)
+    QTest.keyClick(view, Qt.Key_Escape)
+    QTest.mouseRelease(view, Qt.LeftButton, Qt.NoModifier, end)
+    assert ref.pixels.text() == "40" and view.reference_tool
+    QTest.keyClick(view, Qt.Key_Escape)
+    assert view.reference.isNull() and window.pan.isChecked() and ref.isHidden()
+    assert not window.workspace.current.changed
+
+
+def test_reference_axes_and_bounds(window, paths):
+    tif.imwrite(paths[0], np.zeros((256, 512), "u1"), metadata=None)
+    assert window.open_path(paths[0])
+    window.reference_tool.click()
+    ref, view = window.reference, window.viewer
+    ref.distance.setText("10000")
+    ref.units.setCurrentText("nm")
+    apply = window.calibration.apply_button
+    for bad in ("0", "nan", "-5", "inf", "573", ""):  # The image diagonal is 572.4 px
+        ref.pixels.setText(bad)
+        assert not apply.isEnabled()
+
+    def draw(dx, dy, offset=0):
+        start = view.rect().center() + QPoint(offset, offset)
+        QTest.mousePress(view, Qt.LeftButton, Qt.NoModifier, start)
+        QTest.mouseRelease(view, Qt.LeftButton, Qt.ShiftModifier, start + QPoint(dx, dy))
+
+    draw(40, 44)
+    assert abs(view.reference.dx()) == pytest.approx(abs(view.reference.dy()))
+    assert ref.candidate.spacing.x == ref.candidate.spacing.y and apply.isEnabled()
+    # Non-square pixels need both directions, as in manual entry. A diagonal gives neither.
+    ref.non_square.click()
+    assert not apply.isEnabled() and not ref.pixels.text() and not ref.pixels_y.text()
+    ref.clear_button.click()
+    assert view.reference.isNull()
+    draw(1, 60)
+    assert ref.pixels_y.text() and not ref.pixels.text() and not apply.isEnabled()
+    ref.pixels_y.setText("20")
+    draw(40, 1, offset=-30)
+    ref.pixels.setText("513")
+    assert not apply.isEnabled()
+    ref.pixels.setText("40")
+    assert ref.pixels_y.text() == "20" and ref.candidate.spacing.y == 0.5
+    # Correcting the shared distance updates both directions. Y can have its own.
+    ref.distance.setText("20000")
+    assert (ref.candidate.spacing.x, ref.candidate.spacing.y) == (0.5, 1)
+    ref.distance.setText("10000")
+    ref.distance_y.setText("5000")
+    assert ref.candidate.spacing.y == 0.25
+    ref.distance_y.clear()
+    apply.click()
+    spacing = window.workspace.current.accepted_spacing
+    assert (spacing.x, spacing.y) == (0.25, 0.5)
+    assert window.calibration.non_square.isChecked() and window.reference.isHidden()
+    assert "Reference calibration" in window.calibration.candidate.source
+    assert view.reference.isNull() and window.workspace.current.ready
+
+
+def test_reference_accepts_a_slight_tilt(window, paths):
+    tif.imwrite(paths[0], np.zeros((256, 512), "u1"), metadata=None)
+    assert window.open_path(paths[0])
+    window.reference_tool.click()
+    ref = window.reference
+    ref.distance.setText("100")
+    ref.drawn(QLineF(10, 10, 410, 13))
+    assert ref.angle.text() == "Angle -0.4°"
+    assert ref.candidate.spacing.x == pytest.approx(0.25, rel=1e-4)
+    # The traced length moves to the axis it describes when the pixels turn out not to be square.
+    ref.drawn(QLineF(10, 10, 12, 210))
+    ref.non_square.click()
+    assert not ref.pixels.text() and float(ref.pixels_y.text()) == pytest.approx(200, rel=1e-3)
+    ref.drawn(QLineF(410, 13, 10, 10))
+    assert ref.candidate.spacing.x == pytest.approx(0.25, rel=1e-4)
+    assert ref.candidate.spacing.y == pytest.approx(0.5, rel=1e-3)
+    ref.non_square.click()
+    assert ref.candidate.spacing.x == ref.candidate.spacing.y and not ref.pixels_y.text()
+
+
+def test_reference_cursor_and_precision(window, paths, qt):
+    tif.imwrite(paths[0], np.zeros((256, 512), "u1"), metadata=None)
+    assert window.open_path(paths[0])
+    window.reference_tool.click()
+    view = window.viewer
+    start = view.rect().center()
+
+    def drag(length):
+        QTest.mousePress(view, Qt.LeftButton, Qt.NoModifier, start)
+        QTest.mouseRelease(view, Qt.LeftButton, Qt.ShiftModifier, start + QPoint(length, 0))
+
+    drag(60)
+    assert view.imprecise
+    view.zoom(2)
+    assert view.imprecise  # Zooming alone does not improve an existing trace
+    window.reference.clear_button.click()
+    drag(120)
+    assert not view.imprecise
+    end = (view.origin + view.reference.p2() * view.scale).toPoint()
+    assert view.cursor().shape() == Qt.PointingHandCursor  # The pointer rests on the end just drawn
+    for point, shape in ((end + QPoint(0, 40), Qt.CrossCursor), (end, Qt.PointingHandCursor)):
+        QTest.mouseMove(view, point)
+        qt.processEvents()
+        assert view.cursor().shape() == shape
+    # An end in the image corner is a valid fixed end, although Qt calls (0, 0) null.
+    view.reference = QLineF(0, 0, 200, 0)
+    handle = (view.origin + view.reference.p2() * view.scale).toPoint()
+    QTest.mousePress(view, Qt.LeftButton, Qt.NoModifier, handle)
+    assert view.anchor == QPointF(0, 0)
+    QTest.mouseRelease(view, Qt.LeftButton, Qt.NoModifier, handle)
+    window.pan.click()
+    QTest.mouseMove(view, end)
+    assert view.cursor().shape() == Qt.OpenHandCursor
+
+
+@pytest.mark.parametrize("percent", TEXT_SIZES)
+def test_reference_text_fits(window, paths, qt, percent):
+    tif.imwrite(paths[0], np.zeros((256, 512), "u1"), metadata=None)
+    assert window.open_path(paths[0])
+    window.text_sizes[percent].trigger()
+    window.reference_tool.click()
+    ref = window.reference
+    ref.non_square.click()
+    ref.distance.setText("100")
+    for line in (QLineF(10, 10, 410, 10), QLineF(10, 10, 10, 210)):
+        ref.drawn(line)
+    for _ in range(5):
+        qt.processEvents()
+    try:
+        assert ref.width() <= window.inspector.viewport().width()
+        for text in ref.findChildren(QLabel):
+            needed = text.heightForWidth(text.width()) if text.wordWrap() else text.sizeHint().height()
+            assert text.height() >= needed, text.text()
+            assert text.wordWrap() or text.width() >= text.sizeHint().width(), text.text()
+    finally:
+        window.text_sizes[100].trigger()
