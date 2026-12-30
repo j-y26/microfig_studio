@@ -49,6 +49,12 @@ QPushButton#disclosure:hover { background: transparent; color: #e9eef3; }
 QPushButton#disclosure:checked { background: transparent; color: #e9eef3; }
 QPushButton#export:enabled { background: #73e3cc; color: #101c1b; font-weight: bold; }
 QPushButton#export:hover:enabled { background: #93efdd; }
+QMenuBar { background: transparent; }
+QMenuBar::item { padding: 6px 10px; border-radius: 6px; }
+QMenuBar::item:selected, QMenuBar::item:pressed { background: #29313b; }
+QMenu::item:disabled { color: #798492; }
+QPushButton#window, QPushButton#window-close { border: none; border-radius: 0; padding: 0; }
+QPushButton#window-close:hover { background: #c42b1c; }
 QMenu, QComboBox QAbstractItemView, QListView { background: #22272F; selection-background-color: #31534f; }
 QListView { border: 1px solid #30363e; }
 QListView::item { padding: 4px; }
@@ -136,6 +142,12 @@ def set_text_size(percent: int, window=None):
                 _fit(widget)
 
 _PATHS = {
+    "open": "M3 7V19H19L22 10H8L5 19 M3 7V5H9L11 7H19V10",
+    "profiles": "M4 6H20 M4 12H20 M4 18H20 M8 4V8 M15 10V14 M10 16V20",
+    "minimize": "M6 12H18",
+    "maximize": "M6 6H18V18H6Z",
+    "restore": "M6 9H15V18H6Z M9 9V6H18V15H15",
+    "close": "M6 6L18 18 M18 6L6 18",
     "pan": ("M7 12V6a1.5 1.5 0 0 1 3 0v4V3.5a1.5 1.5 0 0 1 3 0V10 5"
             "a1.5 1.5 0 0 1 3 0v6-3a1.5 1.5 0 0 1 3 0v6q0 4-3 7H9"
             "l-6-8q-1-2 1-2l3 3Z"),

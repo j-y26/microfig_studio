@@ -5,7 +5,6 @@ import json
 import numpy as np
 import pytest
 import tifffile as tif
-from PySide6.QtWidgets import QPushButton
 
 from microfig_studio.profiles import TEXT_SIZES, Settings, decode, encode, load
 from microfig_studio.ui import theme
@@ -33,7 +32,7 @@ def test_size_applies_at_once_and_is_remembered(window, qt):
     for shown in (window, again):
         assert shown.export_button.font().pixelSize() == 24
         assert shown.export_button.fontMetrics().height() > before
-        assert (shown.inspector.width(), shown.header.height(), shown.workspace.width()) == (516, 96, 420)
+        assert (shown.inspector.width(), shown.header.height(), shown.workspace.width()) == (516, 66, 420)
         assert [p for p, choice in shown.text_sizes.items() if choice.isChecked()] == [150]
     again.close()
 
@@ -87,15 +86,14 @@ def test_view_menu_follows_the_panels(window):
     window.show_view_state()
     assert not window.view_list.isChecked() and not window.view_panel.isChecked()
     window.view_focus.trigger()
-    assert window.focus_mode and window.header.isHidden()
+    assert window.focus_mode and not window.menu_bar.isVisible()
 
 
 def test_menus_open_below_their_buttons(window, qt):
     """An attached menu makes Qt print a font warning on every start under Windows 11."""
     dialog = LibraryDialog(window, True)
     dialog.show()
-    view = next(b for b in window.findChildren(QPushButton) if b.text().startswith("View"))
-    for button in (view, dialog.new, dialog.library):
+    for button in (dialog.new, dialog.library):
         button.click()
         assert button.menu_below.isVisible() and button.menu() is None
         button.menu_below.close()

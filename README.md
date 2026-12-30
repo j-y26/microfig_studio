@@ -61,9 +61,12 @@ start its local file receiver, it reports the problem and exits to protect open 
 | Wheel | Zoom around the pointer |
 | Ctrl+0 or double-click with Pan or Zoom | Fit and follow window size |
 | Ctrl+1 | One source pixel per physical display pixel |
+| **Menus** | File, Edit, View and Help hold the main commands and show their keys. Alt+F, E, V or H opens one. Gray Help entries are not available yet. |
+| Ctrl+Shift+O | Open all TIFFs directly inside a folder. Subfolders are left out. |
+| Ctrl+E | Export |
 | **View → Text size** | Make all text and panels smaller or larger, from 90 to 150%. Kept for later sessions. Images and exports do not change. |
 | I | Show or hide the right panel |
-| Tab | Toggle focus mode while the canvas has focus. Navigate fields in the panel. |
+| Tab | Toggle focus mode while the canvas has focus. On Windows the window buttons stay. Navigate fields in the panel. |
 
 The display range maps stored values to screen brightness: the minimum and
 below show black, the maximum and above show white. It never changes the

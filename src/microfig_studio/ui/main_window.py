@@ -7,10 +7,11 @@ from PySide6.QtCore import Qt, QStandardPaths, QTimer
 from PySide6.QtGui import QActionGroup, QIcon, QImage, QShortcut
 from PySide6.QtWidgets import (
     QButtonGroup, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel,
-    QAbstractSpinBox, QApplication, QCheckBox, QComboBox, QMainWindow, QMenu, QMessageBox, QPushButton, QScrollArea, QSpinBox,
-    QVBoxLayout, QWidget,
+    QAbstractSpinBox, QApplication, QCheckBox, QComboBox, QMainWindow, QMessageBox, QPushButton, QScrollArea,
+    QSpinBox, QVBoxLayout, QWidget,
 )
 
+from .. import COPYRIGHT, app_version
 from ..calibration import convert_length
 from ..matching import Matches, find, offers
 from ..profiles import TEXT_SIZES, library_records, load, save
@@ -20,7 +21,8 @@ from .editor import CalibrationEditor, ReferencePanel, ScaleBarEditor
 from .export import ExportDialog
 from .library import LibraryDialog, RecordDialog
 from .profile_card import ProfileCard
-from .theme import RailButton, drop_down, fix, icon, px, set_text_size, stylesheet
+from .theme import RailButton, fix, icon, px, set_text_size, stylesheet
+from .title_bar import FileName, MenuBar, TitleBar
 from .viewer import DEPTHS, Viewer, data_depth, intensity_limits, preview
 from .workspace import Workspace
 
@@ -89,28 +91,35 @@ class MainWindow(QMainWindow):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        self.header, top = strip("header", 64)
+        self.header = TitleBar(self)
+        root.addWidget(self.header)
+        top = QHBoxLayout(self.header.content)
+        top.setContentsMargins(14, 0, 14, 0)
         brand = label()
-        brand.setPixmap(QIcon(str(ASSETS / "branding/app_icon.svg")).pixmap(26, 26))
+        brand.setPixmap(QIcon(str(ASSETS / "branding/app_icon.svg")).pixmap(24, 24))
         top.addWidget(brand)
-        top.addSpacing(6)
-        top.addWidget(label("MicroFig Studio", "heading"))
-        top.addSpacing(22)
-        top.addWidget(self.make_view_menu())
-        top.addWidget(button("Profiles", "Manage microscope profiles and scale bar presets",
-                             lambda: LibraryDialog(self, True).exec()))
-        top.addWidget(button("Open…", "Open TIFF (Ctrl+O)", self.choose))
-        self.filename = label()
-        self.filename.setAlignment(Qt.AlignCenter)
-        self.filename.setMinimumWidth(0)
+        self.menu_bar = self.make_menus()
+        top.addWidget(self.menu_bar)
+        divider = QFrame(objectName="rule")
+        divider.setFixedWidth(1)
+        fix(divider, height=20)
+        top.addWidget(divider)
+        divider.setVisible(not self.menu_bar.isNativeMenuBar())  # macOS shows the menus elsewhere
+        self.open_button = button("Open", "Open TIFF (Ctrl+O)", self.choose)
+        self.profiles_button = button("Profiles", "Manage microscope profiles and scale bar presets",
+                                      lambda: LibraryDialog(self, True).exec())
+        for item, symbol in ((self.open_button, "open"), (self.profiles_button, "profiles")):
+            item.setIcon(icon(symbol))
+            item.setText(" " + item.text())  # Qt leaves hardly any space after an icon
+            fix(item, icon=18)
+            top.addWidget(item)
+        self.filename = FileName()
         top.addWidget(self.filename, 1)
-        top.addSpacing(105)
         self.export_button = button("Export", "Set a valid scale bar before exporting", self.export)
         self.export_button.setObjectName("export")
-        fix(self.export_button, 110)
+        fix(self.export_button, 100)
         self.export_button.setEnabled(False)
         top.addWidget(self.export_button)
-        root.addWidget(self.header)
 
         body = QHBoxLayout()
         body.setSpacing(0)
@@ -170,7 +179,8 @@ class MainWindow(QMainWindow):
         if self.settings_error:
             self.status.setText("Settings unavailable")
             self.status.setToolTip(self.settings_error)
-        for key, action in [("Ctrl+O", self.choose), ("Ctrl+0", self.viewer.fit),
+        for key, action in [("Ctrl+O", self.choose), ("Ctrl+Shift+O", self.choose_folder),
+                            ("Ctrl+E", self.export_button.click), ("Ctrl+0", self.viewer.fit),
                             ("Ctrl+W", self.close_current), ("Ctrl+Shift+W", self.close_all),
                             ("Ctrl+1", self.viewer.native), ("H", self.pan.click), ("B", self.edit_bar),
                             ("Z", self.magnifier.click), ("C", self.reference_tool.click), ("I", self.toggle_info),
@@ -185,12 +195,44 @@ class MainWindow(QMainWindow):
         self.escape_reference.setEnabled(False)
         self.viewer.setFocus()  # Canvas keys work from the start
 
-    def make_view_menu(self):
-        """Set-once and occasional choices, out of the way of daily work."""
-        view = button("View ▾", "Text size and panels")
-        menu = QMenu(view)
-        drop_down(view, menu)
-        sizes = menu.addMenu("Text size")
+    def make_menus(self):
+        """Every menu calls what the buttons and keys call."""
+        bar = MenuBar()
+        self.menus = {name: bar.addMenu("&" + name) for name in ("File", "Edit", "View", "Help")}
+        for menu in self.menus.values():
+            menu.aboutToShow.connect(self.show_menu_state)
+        file, edit, view, info = self.menus.values()
+        # The text after a tab is shown as the shortcut. The window and canvas own the real ones.
+        file.addAction("Open images…\tCtrl+O", self.choose)
+        file.addAction("Open folder…\tCtrl+Shift+O", self.choose_folder)
+        file.addSeparator()
+        self.file_export = file.addAction("Export…\tCtrl+E", self.export)
+        file.addSeparator()
+        self.for_image = [file.addAction("Close image\tCtrl+W", self.close_current),
+                          file.addAction("Close all\tCtrl+Shift+W", self.close_all)]
+        file.addSeparator()
+        file.addAction("Exit", self.close)
+
+        self.edit_apply = edit.addAction("Apply settings to all…", lambda: self.workspace.apply())
+        self.for_image.append(edit.addAction("Reset settings",
+                                             lambda: self.workspace.reset(
+                                                 self.workspace.selected() or [self.workspace.current])))
+        edit.addSeparator()
+        edit.addAction("Microscope profiles…", lambda: LibraryDialog(self, True).exec())
+        edit.addAction("Scale bar presets…", lambda: LibraryDialog(self, False).exec())
+
+        self.for_image += [view.addAction("Zoom in\tCtrl++", lambda: self.viewer.zoom(1.25)),
+                           view.addAction("Zoom out\tCtrl+-", lambda: self.viewer.zoom(0.8)),
+                           view.addAction("Fit image\tCtrl+0", self.viewer.fit),
+                           view.addAction("Actual pixels\tCtrl+1", self.viewer.native)]
+        view.addSeparator()
+        self.view_list = view.addAction("Image list", lambda: self.list_tool.toggle())
+        self.view_panel = view.addAction("Side panel\tI", self.toggle_info)
+        self.view_focus = view.addAction("Focus mode\tTab", self.toggle_focus)
+        for choice in (self.view_list, self.view_panel):
+            choice.setCheckable(True)
+        view.addSeparator()
+        sizes = view.addMenu("Text size")
         group = QActionGroup(self)
         self.text_sizes = {}
         for percent in TEXT_SIZES:
@@ -200,15 +242,29 @@ class MainWindow(QMainWindow):
             choice.triggered.connect(lambda checked=False, p=percent: self.change_text_size(p))
             group.addAction(choice)
             self.text_sizes[percent] = choice
-        menu.addSeparator()
-        # The text after a tab is shown as the shortcut. The canvas owns the real ones.
-        self.view_list = menu.addAction("Image list", lambda: self.list_tool.toggle())
-        self.view_panel = menu.addAction("Side panel\tI", self.toggle_info)
-        self.view_focus = menu.addAction("Focus mode\tTab", self.toggle_focus)
-        for choice in (self.view_list, self.view_panel):
-            choice.setCheckable(True)
-        menu.aboutToShow.connect(self.show_view_state)
-        return view
+
+        for name in ("Tutorial", "Report an issue", "Check for updates"):
+            info.addAction(name).setEnabled(False)  # Not linked yet
+        info.addSeparator()
+        info.addAction("License").setEnabled(False)
+        info.addAction("About MicroFig Studio", self.about)
+        return bar
+
+    def show_menu_state(self):
+        space = self.workspace
+        for item in self.for_image:
+            item.setEnabled(space.current is not None)
+        self.file_export.setEnabled(self.export_button.isEnabled())
+        self.edit_apply.setEnabled(any(e is not space.current for e in space.targets()))
+        self.show_view_state()
+
+    def about(self):
+        box = QMessageBox(self)
+        box.setWindowTitle("About")
+        box.setIconPixmap(QIcon(str(ASSETS / "branding/app_icon.svg")).pixmap(64, 64))
+        box.setText(f"MicroFig Studio {app_version()}".strip())
+        box.setInformativeText(COPYRIGHT)
+        box.exec()
 
     def show_view_state(self):
         self.view_list.setChecked(self.list_tool.isChecked())
@@ -233,9 +289,9 @@ class MainWindow(QMainWindow):
 
     def show_file_name(self):
         path = self.image.info.path
+        self.name.ensurePolished()
+        self.name.setText(self.name.fontMetrics().elidedText(path.name, Qt.ElideMiddle, px(280)))
         for item in (self.filename, self.name):
-            item.ensurePolished()
-            item.setText(item.fontMetrics().elidedText(path.name, Qt.ElideMiddle, px(280)))
             item.setToolTip(str(path))
 
     def save_settings(self, settings):
@@ -555,6 +611,7 @@ class MainWindow(QMainWindow):
     def show_title(self):
         entry = self.workspace.current
         mark = " •" if entry and entry.changed else ""
+        self.filename.setText(entry.info.path.name + mark if entry else "")
         self.setWindowTitle(f"{entry.info.path.name}{mark} — MicroFig Studio" if entry else "MicroFig Studio")
 
     def show_empty(self):
@@ -593,7 +650,7 @@ class MainWindow(QMainWindow):
                 self.pan.click()
             self.was_open = not self.inspector.isHidden()
         self.focus_mode = not self.focus_mode
-        self.header.setVisible(not self.focus_mode)
+        self.header.focus(self.focus_mode)
         self.tools.setVisible(not self.focus_mode)
         self.rail.setVisible(not self.focus_mode)
         self.workspace.setVisible(not self.focus_mode and self.list_tool.isChecked())
@@ -604,6 +661,23 @@ class MainWindow(QMainWindow):
         paths, _ = QFileDialog.getOpenFileNames(self, "Open images", "", "TIFF (*.tif *.tiff *.TIF *.TIFF)")
         if paths:
             self.workspace.open(paths)
+
+    def choose_folder(self):
+        """Open the images directly inside a folder, by name."""
+        folder = QFileDialog.getExistingDirectory(self, "Open folder")
+        if not folder:
+            return
+        try:
+            # macOS leaves files such as "._a.tif" beside the images on shared drives.
+            paths = sorted((p for p in Path(folder).iterdir() if p.suffix.lower() in (".tif", ".tiff")
+                            and not p.name.startswith(".") and p.is_file()), key=lambda p: p.name.casefold())
+        except OSError as error:
+            QMessageBox.warning(self, "Cannot open folder", str(error))
+            return
+        if paths:
+            self.workspace.open(paths)
+        else:
+            self.notify("No TIFF images in this folder")
 
     def open_path(self, path):
         return self.workspace.open([path])

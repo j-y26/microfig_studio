@@ -7,7 +7,7 @@ from PySide6.QtCore import QEvent, QPointF, QSize, Qt
 from PySide6.QtGui import QColor, QPixmap
 from PySide6.QtWidgets import QApplication, QSplashScreen, QWidget
 
-from .. import app_version
+from .. import COPYRIGHT, app_version
 from . import ASSETS
 
 WIDTH = 720  # Text sizes and positions in this file are given for this width
@@ -28,7 +28,7 @@ class Splash(QSplashScreen):
             pixmap.setDevicePixelRatio(ratio)
         super().__init__(pixmap)
         self.scale = width / WIDTH
-        self.lines = [f"MicroFig Studio {app_version()}".strip(), "© 2027 Jielin Yang · GPL-3.0 license"]
+        self.lines = [f"MicroFig Studio {app_version()}".strip(), COPYRIGHT]
         self.end = 0.0
 
     def step(self, text: str):
