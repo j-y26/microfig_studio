@@ -121,7 +121,7 @@ def test_crop_is_behind_a_click(window, paths, monkeypatch):
     window.settings = Settings().put(profile)
     assert window.open_path(paths[0]) and window.editor.spacing is None
     card = window.card
-    assert card.name == "No profile for 32 × 32 yet" and card.save.text() == "Add a profile for 32 × 32"
+    assert card.name == "No profile for 32 × 32 yet" and card.save.text() == "Add this size…" and "32 × 32" in card.save.toolTip()
     assert card.save.isEnabled() and not card.crop.isHidden() and not card.buttons
 
     def crop(browser):
@@ -246,7 +246,7 @@ def test_new_size_is_added(window, paths, monkeypatch, size):
     window.settings = Settings().put(look).put(profile)
     scan(paths[0], size, size)
     assert window.open_path(paths[0]) and window.editor.spacing is None
-    assert window.card.save.text() == f"Add a profile for {size} × {size}" and window.status.text() == "New image size"
+    assert window.card.save.text() == "Add this size…" and window.status.text() == "New image size"
     dialogs = catch(monkeypatch, "RecordDialog")
     window.card.save.click()
     assert "Calculated pixel size" in dialogs[0].warning.text() and not dialogs[0].warning.isHidden()

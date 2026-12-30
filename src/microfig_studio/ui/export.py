@@ -184,10 +184,11 @@ class ExportDialog(QDialog):
         self.compression.setCurrentIndex(self.compression.findData(saved.compression))
         self.compression.setToolTip("All are lossless. ZIP is usually smallest. LZW can enlarge 16-bit images.")
         form.addRow("TIFF", self.compression)
-        self.overlay = QCheckBox("Also save the scale bar alone as a transparent PNG")
+        self.overlay = QCheckBox("Save scale bar as PNG")
+        self.overlay.setToolTip("Only the scale bar on a transparent background, at the size of the image")
         self.overlay.toggled.connect(self.refresh)
         layout.addWidget(self.overlay)
-        self.record = QCheckBox("Also save an export record")
+        self.record = QCheckBox("Save export record")
         self.record.setToolTip("A small .microfig.json file with the pixel size, scale bar and file checksums,\n"
                                "enough to rebuild this image from the original.")
         self.record.setChecked(saved.record)
@@ -243,7 +244,7 @@ class ExportDialog(QDialog):
 
     def fill_folders(self, use_chosen):
         self.folder.clear()
-        self.folder.addItem("Same folder as the original", "")
+        self.folder.addItem("Original folder", "")
         if self.chosen_folder and Path(self.chosen_folder).is_dir():
             self.folder.addItem(self.chosen_folder, self.chosen_folder)
         self.folder.addItem("Choose folder…", None)
@@ -398,7 +399,7 @@ class ExportDialog(QDialog):
         box.setDefaultButton(skip)
         if remaining > 1:
             # Without a parent, Python frees the checkbox while the box still shows it.
-            box.setCheckBox(QCheckBox("Apply this decision to all listed conflicts", box))
+            box.setCheckBox(QCheckBox("Apply to all", box))
             box.setDetailedText("\n".join(map(str, getattr(self, "conflicts", names))))
         box.exec()
         clicked = box.clickedButton()

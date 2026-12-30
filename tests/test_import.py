@@ -183,10 +183,10 @@ def test_export_the_open_group(full, tmp_path, monkeypatch):  # noqa: F811
     browser = LibraryDialog(full, True)
     assert not browser.export_group.isEnabled()
     group(browser, "place", "north")
-    assert browser.export_group.text() == "Export this collection…"
+    assert browser.export_group.text() == "Export collection…"
     browser.export_group.trigger()
     group(browser, "place", "north", "alpha")
-    assert browser.export_group.text() == "Export this microscope…"
+    assert browser.export_group.text() == "Export microscope…"
     browser.export_group.trigger()
     assert suggested == ["North.json", "North - Alpha.json"]
     assert [len(decode((tmp_path / f"{n}.json").read_bytes()).profiles) for n in (1, 2)] == [4, 3]

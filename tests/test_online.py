@@ -127,9 +127,9 @@ def test_offline_workflow(qt, tmp_path, monkeypatch):
         menu = {item.text(): item for item in browser.library.menu_below.actions()}
         assert browser.empty_import.isEnabled() and menu["Import…"].isEnabled()
         assert not browser.empty_online.isEnabled()
-        assert not menu["Get profiles online…"].isEnabled()
+        assert not menu["Get online…"].isEnabled()
         browser.empty_online.click()
-        menu["Get profiles online…"].trigger()
+        menu["Get online…"].trigger()
         assert LibraryDialog(window, False).empty_online.isHidden()
 
         path = tmp_path / "field.tif"

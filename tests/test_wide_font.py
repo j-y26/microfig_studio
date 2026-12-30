@@ -87,12 +87,12 @@ def test_card_actions_stack_only_when_needed(opened, qt):
     window.open_tab(window.calibration_tab)
     window.resize(window.minimumSize())
     settle(qt)
-    assert card.save.y() > card.browse.y()  # "Save as profile…" needs its own row
-    card.browse.setText("Change…")
-    card.save.setText("Save as…")
+    assert card.save.text() == "Save profile…" and card.save.y() == card.browse.y()
+    assert all(b.width() >= b.sizeHint().width() for b in (card.browse, card.save))
+    card.save.setText("A much longer text than any in use…")
     card.stack_actions()
     settle(qt)
-    assert card.save.y() == card.browse.y()
+    assert card.save.y() > card.browse.y()
 
 
 def test_footer_message_is_never_lost(opened, qt):

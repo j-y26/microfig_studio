@@ -399,7 +399,7 @@ def test_close_button_shortcuts_and_reply_buttons(window, series, qt, monkeypatc
     click("Cancel")
     assert w.ask_unexported([entry]) == "cancel" and not seen[-1][0] and "Apply size" in seen[-1][1]
     window.calibration.apply_button.click()
-    for name, reply in [("Export", "export"), ("Don't export", "discard")]:
+    for name, reply in [("Export", "export"), ("Discard", "discard")]:
         click(name)
         assert w.ask_unexported([entry]) == reply and seen[-1][0]
     entry.saved = entry.edits  # Let the fixture close without a prompt

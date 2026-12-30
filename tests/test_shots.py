@@ -435,7 +435,7 @@ def test_group_and_ungroup(window, shot, monkeypatch, qt):
     window.calibration.x.setText("0.25")
     window.calibration.apply_button.click()
     qt.processEvents()
-    assert ("Take out of group", True) in menu_texts(w, monkeypatch)
+    assert ("Remove from group", True) in menu_texts(w, monkeypatch)
     w.take_out([a, b, c])
     assert not any(e.shot for e in w.entries) and w.rows.topLevelItemCount() == 4
     assert b.spacing.x == 0.25

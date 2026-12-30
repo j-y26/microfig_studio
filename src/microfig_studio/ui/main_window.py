@@ -372,7 +372,7 @@ class MainWindow(QMainWindow):
         form.addRow(self.range_message)
         form.addRow(button("Fit intensity", "Stretch to the darkest and brightest pixel",
                            self.fit_intensity, role="action"))
-        self.keep_range = QCheckBox("Keep for next image")
+        self.keep_range = QCheckBox("Keep range")
         self.keep_range.setToolTip("Open the next 16-bit image with this range instead of fitting it")
         self.keep_range.toggled.connect(self.show_range_note)
         form.addRow(self.keep_range)

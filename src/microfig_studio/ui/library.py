@@ -135,7 +135,7 @@ class RecordDialog(QDialog):
         layout.addLayout(form)
         self.key = existing.profile_id if existing else str(uuid4())
         self.name = field("" if microscope else "Such as White 20 µm")
-        self.current = QCheckBox("Replace pixel size with the open image's")
+        self.current = QCheckBox("Use the open image's pixel size")
         self.fields, self.picks = {}, {}
         if microscope:
             self.add_setup(form, layout)
@@ -612,7 +612,7 @@ class ImportDialog(QDialog):
         self.details = QTextBrowser()
         self.details.setAccessibleName("Import preview")
         preview.addWidget(self.details)
-        self.more = QPushButton("More details ▸", objectName="disclosure")
+        self.more = QPushButton("Details ▸", objectName="disclosure")
         self.more.setCheckable(True)
         self.more.setAutoDefault(False)
         self.more.toggled.connect(self.review)
@@ -718,7 +718,7 @@ class ImportDialog(QDialog):
         row = self.tree.currentItem()
         change = row and row.data(0, Qt.UserRole)
         self.more.setVisible(bool(change and isinstance(change.item, CalibrationProfile)))
-        self.more.setText("More details ▾" if self.more.isChecked() else "More details ▸")
+        self.more.setText("Details ▾" if self.more.isChecked() else "Details ▸")
         if not change:
             self.details.clear()
             return
@@ -726,7 +726,7 @@ class ImportDialog(QDialog):
         more = self.more.isChecked()
         if change.status == "different" and isinstance(item, CalibrationProfile) and not more:
             if any(getattr(item, k) != getattr(change.mine, k) for k in ("notes", "configuration", "fingerprint")):
-                self.more.setText("More details · differences ▸")
+                self.more.setText("Details · differences ▸")
         incoming = import_facts(self.other, item, more)
         current = import_facts(self.settings, change.mine, more) if change.status == "different" else {}
         # Look up the actual result, including renamed copies and locally retained presets.
@@ -1017,7 +1017,7 @@ class LibraryDialog(QDialog):
         blank.addWidget(self.empty_text)
         self.empty_import = action("Import…", self.import_file)
         # Keep both entry points disconnected pending review of the Qt network runtime.
-        self.empty_online = QPushButton("Get profiles online…", objectName="action")
+        self.empty_online = QPushButton("Get online…", objectName="action")
         self.empty_online.setEnabled(False)
         self.empty_online.setToolTip("Online downloads are paused. Import a local profile file instead.")
         for button in (self.empty_import, self.empty_online):
@@ -1086,11 +1086,11 @@ class LibraryDialog(QDialog):
 
     def fill_menu(self, menu):
         menu.addAction("Import…").triggered.connect(self.import_file)
-        menu.addAction("Get profiles online…").setEnabled(False)
+        menu.addAction("Get online…").setEnabled(False)
         menu.addSeparator()
         self.export_one = menu.addAction("Export selected…")
         self.export_one.triggered.connect(lambda: self.export_file(self.selected()))
-        self.export_group = menu.addAction("Export this collection…")
+        self.export_group = menu.addAction("Export collection…")
         self.export_group.triggered.connect(self.export_open_group)
         self.export_all = menu.addAction("Export all…")
         self.export_all.triggered.connect(lambda: self.export_file(getattr(self.window.settings, self.kind)))
@@ -1105,12 +1105,12 @@ class LibraryDialog(QDialog):
         self.item = None
         self.new_menu.clear()
         if microscope:
-            self.new_open = self.new_menu.addAction("From the open image…", lambda: self.create())
+            self.new_open = self.new_menu.addAction("From image…", lambda: self.create())
             self.new_open.setEnabled(self.window.image is not None)
-            self.new_menu.addAction("From a TIFF…", self.create_from_file)
-            self.new_menu.addAction("Enter by hand…", lambda: self.create(typed=True))
+            self.new_menu.addAction("From file…", self.create_from_file)
+            self.new_menu.addAction("Enter manually…", lambda: self.create(typed=True))
         else:
-            self.new_menu.addAction("From the current scale bar…", lambda: self.create())
+            self.new_menu.addAction("From scale bar…", lambda: self.create())
         self.side.setVisible(microscope)
         self.export_group.setVisible(microscope)
         self.move_button.setVisible(microscope)
@@ -1270,7 +1270,7 @@ class LibraryDialog(QDialog):
         place = self.group[0] == "place"
         self.rename_button.setEnabled(place)
         self.export_group.setEnabled(place)
-        self.export_group.setText(f"Export this {'microscope' if len(self.group) == 3 else 'collection'}…")
+        self.export_group.setText(f"Export {'microscope' if len(self.group) == 3 else 'collection'}…")
 
     @staticmethod
     def group_of(row):

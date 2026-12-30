@@ -688,9 +688,9 @@ class Workspace(QWidget):
         grouped = [e for e in chosen if e.shot]
         if grouped:
             whole = all(set(self.members(shot)) <= set(chosen) for shot in shots if shot)
-            menu.addAction("Ungroup" if whole else "Take out of group", lambda: self.take_out(grouped))
+            menu.addAction("Ungroup" if whole else "Remove from group", lambda: self.take_out(grouped))
         menu.addSeparator()
-        menu.addAction("Reset to opening settings", lambda: self.reset(chosen))
+        menu.addAction("Reset settings", lambda: self.reset(chosen))
         menu.popup(self.rows.viewport().mapToGlobal(position))
 
     def capture(self):
@@ -759,7 +759,7 @@ class Workspace(QWidget):
             names.append(f"\n{len(blocked)} cannot be exported yet. {self.label(first)} · {self.state(first)}")
         box.setInformativeText("\n".join(names))
         export_ = box.addButton("Export", QMessageBox.AcceptRole)
-        discard = box.addButton("Don't export", QMessageBox.DestructiveRole)
+        discard = box.addButton("Discard", QMessageBox.DestructiveRole)
         cancel = box.addButton(QMessageBox.Cancel)
         export_.setEnabled(not blocked)
         box.setDefaultButton(cancel if blocked else export_)

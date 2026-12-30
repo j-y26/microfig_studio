@@ -72,8 +72,8 @@ recording the real depth, so a 16-bit image opens at 0–4095, 0–16383 or
 share a range and look comparable. The footer shows the detected depth. A
 very dim image can be detected as shallower than it is. Expand
 **Display range** to choose the bit depth, **Fit intensity** to the darkest
-and brightest pixel, or type limits and press Enter. Tick **Keep for next
-image** to open later 16-bit images with the same custom limits. This lasts
+and brightest pixel, or type limits and press Enter. Tick **Keep range**
+to open later 16-bit images with the same custom limits. This lasts
 for the session and the footer marks it as kept. RGB uses the same limits
 across channels. The viewer uses full-image buffers, so loading large TIFFs can
 temporarily pause the interface.
@@ -158,7 +158,7 @@ A last part that is only a number or magnification (`001`, `20x`) keeps files ap
   Colors and **Show scale bar** belong to each image.
 - A file opened later can join its group. A previously applied measurement can be
   copied to it with another **Apply calibration** or **Apply to…** action.
-- Right-click to **Group** any images of equal size, **Ungroup**, or **Take out of group**. Settings stay.
+- Right-click to **Group** any images of equal size, **Ungroup**, or **Remove from group**. Settings stay.
   Groups last until the images are closed.
 
 ### Apply and export
@@ -177,7 +177,7 @@ the two buttons below the list cover all open images. Their text says which appl
    - A blank length keeps automatic sizing per image. A bar wider than an image is not applied.
    - If the new size conflicts with an image's OME pixel size, confirm it on that image.
 
-   **Reset to opening settings** in the right-click menu restores the starting appearance and
+   **Reset settings** in the right-click menu restores the starting appearance and
    checks the current library again for a unique match.
 2. **Export** offers this image, the selected images or all open images.
 
@@ -197,11 +197,11 @@ One window covers one or many images. Nothing is written until you confirm it.
   A new or changed destination requires another review.
 - **TIFF** is LZW (default), ZIP or uncompressed. All three keep every pixel value. ZIP is usually the
   smallest, and LZW can make 16-bit images larger.
-- **Also save the scale bar alone** adds a transparent PNG named `…_overlay.png`.
+- **Save scale bar as PNG** adds a transparent PNG named `…_overlay.png`.
   It starts unticked every time. If a full-size PNG exceeds Qt’s image reading
   limit, the export window flags that image before writing. Untick the option
   to export its TIFF alone, or continue with the other ready images.
-- **Also save an export record** is on by default and remembered. See [Export record](#export-record).
+- **Save export record** is on by default and remembered. See [Export record](#export-record).
 - Export review shows the requested length, width in source pixels and calibration source.
   When rounding changes the physical length, the rendered length appears alongside the
   request in the same unit. An amber warning flags requests below one source pixel.
@@ -255,13 +255,13 @@ One reference in any direction sets both axes, because pixels are assumed to be 
 The calibration source records this. Tick **Non-square pixels** if the pixel height
 differs from its width. X and Y then each need a reference, as in manual entry. Trace one
 horizontal and one vertical line, in either order. Lines within 2° of an axis count.
-Leave the Y distance empty if it is the same as X. **Clear reference** discards the
+Leave the Y distance empty if it is the same as X. **Clear** discards the
 lengths of both axes.
 **Apply calibration** uses the usual linked-image and conflict checks. Leaving the tool
 before applying discards the reference inputs and keeps the previous calibration.
 
 The **Calibration** panel lists the microscope, objective, zoom, image size, field,
-camera and binning of the open image. **More details** holds lens NA and the
+camera and binning of the open image. **Details** holds lens NA and the
 profile's source and notes. A dash means the information is missing. Field width and height
 are computed from the current image dimensions and accepted X/Y spacing.
 
@@ -273,7 +273,7 @@ Profile matching and calibration checks allow up to and including 1% of the larg
 value on each jointly known axis. Larger differences require confirmation for an override.
 Inspect warnings about inconsistent lens metadata.
 If OME instrument, objective or detector links are ambiguous, MicroFig omits
-the uncertain fields and leaves profile selection to you. The **From a TIFF…**
+the uncertain fields and leaves profile selection to you. The **From file…**
 profile picker checks that the pixels decode before opening the profile form.
 
 Only verified instrument-specific mappings may supplement OME. No such
@@ -294,7 +294,7 @@ The audit creates no profiles and does not verify pixel integrity.
 ### Save a profile once
 
 Open an image, apply its verified pixel size, adjust the scale bar, then choose
-**Calibrate → Save as profile…**. Choose the microscope and objective from those you
+**Calibrate → Save profile…**. Choose the microscope and objective from those you
 already use, or type new ones. Typing narrows the list. An objective is a magnification
 and an immersion, such as 40x Oil. The name recorded in the file is shown below it and
 still recognises later images, so check the suggested immersion. A scale bar
@@ -332,7 +332,7 @@ The profile always supplies the pixel size.
 | --- | --- |
 | ✓ and a profile name | This image has a profile applied. The card shows when the file matched it directly. |
 | Which setup is this? | Several profiles for this image size fit, or the file only names the camera. Pick one. |
-| No profile for 512 × 512 yet | The setup is known at another image size. **Add a profile for 512 × 512** starts from it with a calculated pixel size. Save it once, and later images of that size find it if the file records its sampling. |
+| No profile for 512 × 512 yet | The setup is known at another image size. **Add this size…** starts from it with a calculated pixel size. Save it once, and later images of that size find it if the file records its sampling. |
 | Which objective? | The same, but the file does not say which objective was used. Pick the one to start from. |
 | No saved profile fits | Set the pixel size, then save a profile. |
 | A name in amber | The file contradicts the profile, or its OME pixel size differs by more than 1%. Export is blocked until you confirm. |
@@ -368,15 +368,15 @@ and **Presets…** open the same window.
   Each image checks the length when calibration becomes available or changes. A wider field
   can restore the preset length. Typing a length or clearing it to Auto ends this behavior.
   Presets never change the pixel size. **+ New** saves the scale bar on screen under a name.
-  **Edit…** changes the name, length and look beside a sample preview. **Copy from open image**
+  **Edit…** changes the name, length and look beside a sample preview. **Copy from image**
   loads the current bar appearance, unit and length (including Auto) into that preview.
   The preset keeps its name. Save to update the library. Open images keep their look
   until you apply the preset again.
 - **Library → Export selected…** writes profiles exactly as saved, with their presets, to share. **Export all…**
-  includes notes. No local folders or image data are included. **Export this collection…** (or microscope)
+  includes notes. No local folders or image data are included. **Export collection…** (or microscope)
   writes everything in the group open on the left.
 - **Library → Import…** lets you select a row to review the pixel sizes, field of view,
-  source and linked preset. **More details** shows notes and acquisition metadata.
+  source and linked preset. **Details** shows notes and acquisition metadata.
   Untick new records you do not want. Compare conflicting records side by side and
   choose **Keep mine** (default), **Use imported** or **Keep both**. Identical records are skipped, so importing a file twice adds
   nothing. Linked presets come along with their profiles. Confirm the selected profiles
@@ -391,13 +391,13 @@ the file’s format and the format this app can read.
 
 ### Shared profiles
 
-**Get profiles online…** is temporarily disabled pending a review of the Qt network runtime.
+**Get online…** is temporarily disabled pending a review of the Qt network runtime.
 Use **Library → Import…** to preview a local collection file and choose what to add or
 update. Check each pixel size against your own microscope before relying on it.
 
 To publish a collection:
 
-1. In the manager, open the collection and choose **Library → Export this collection…**. Save it in
+1. In the manager, open the collection and choose **Library → Export collection…**. Save it in
    `profiles/`. Names, sources and notes become public.
 2. Run `python examples/build_profile_index.py`. It checks every file, refuses placeholders,
    warns about profiles without a verification date and updates `profiles/index.json`.

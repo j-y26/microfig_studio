@@ -79,7 +79,7 @@ class PresetDialog(QDialog):
         row.addWidget(QLabel("Name"))
         self.name = QLineEdit(preset.name)
         row.addWidget(self.name, 1)
-        self.copy_button = QPushButton("Copy from open image", objectName="action")
+        self.copy_button = QPushButton("Copy from image", objectName="action")
         self.copy_button.setEnabled(window.image is not None)
         self.copy_button.setAutoDefault(False)
         self.copy_button.clicked.connect(self.copy_image)

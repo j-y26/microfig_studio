@@ -91,8 +91,7 @@ class ProfileCard(QFrame):
         self.actions = row = QHBoxLayout()
         self.browse = QPushButton("Browse…", objectName="action")
         self.browse.setToolTip("Search, manage and import profiles")
-        self.save = QPushButton("Save as profile…", objectName="action")
-        self.save.setToolTip("Recognise this setup the next time you open an image from it")
+        self.save = QPushButton("Save profile…", objectName="action")
         row.addWidget(self.browse)
         row.addWidget(self.save)
         layout.addLayout(row)
@@ -227,6 +226,8 @@ class ProfileCard(QFrame):
         self.browse.setText("Change…" if profile else "Browse…")
         # The one thing left to do gets the whole row.
         self.browse.setVisible(self.start is None)
-        self.save.setText(f"Add a profile for {size}" if self.start else "Save as new…" if profile else "Save as profile…")
+        self.save.setText("Add this size…" if self.start else "Save as new…" if profile else "Save profile…")
+        self.save.setToolTip(f"Save a profile for {size}, with a calculated pixel size" if self.start else
+                             "Recognise this setup the next time you open an image from it")
         self.save.setEnabled(self.start is not None or spacing is not None)
         self.stack_actions()
