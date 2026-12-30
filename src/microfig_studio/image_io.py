@@ -69,9 +69,12 @@ def decoded_size(info: ImageInfo) -> int:
     return info.width * info.height * info.channels * info.bits_per_sample // 8
 
 
-def check_memory(pixel_bytes: int) -> None:
+def check_memory(pixel_bytes: int, prepare=None) -> None:
     """Estimate space for decoded pixels, working buffers and the viewer preview."""
-    needed, free = 3 * pixel_bytes, free_memory()
+    needed = 3 * pixel_bytes
+    if prepare:
+        prepare(needed)  # Let the workspace release cached pixels before the check.
+    free = free_memory()
     if free is not None and needed > free:
         raise LowMemory(f"Needs about {size_text(needed)} of memory, but only {size_text(free)} is free. "
                         "Close other programs and try again.")
@@ -319,7 +322,7 @@ def file_digest(path: Path) -> bytes:
         return hashlib.file_digest(stream, "sha256").digest()
 
 
-def _read(path: Path, *, decode: bool) -> ImageInfo | Image:
+def _read(path: Path, *, decode: bool, prepare=None) -> ImageInfo | Image:
     """Inspect and optionally decode from the same open file."""
     try:
         with ExitStack() as stack:
@@ -331,7 +334,7 @@ def _read(path: Path, *, decode: bool) -> ImageInfo | Image:
                 # the directory after hashing so no unverified metadata is reused.
                 with tif.TiffFile(stream, _multifile=False) as probe:
                     if probe.pages:
-                        check_memory(probe.pages[0].nbytes)
+                        check_memory(probe.pages[0].nbytes, prepare)
                 stream.seek(0)
                 digest = hashlib.file_digest(stream, "sha256").digest()
                 stream.seek(0)
@@ -361,9 +364,9 @@ def inspect_image(path: str | Path) -> ImageInfo:
     return _read(Path(path).resolve(), decode=False)
 
 
-def load_image(path: str | Path) -> Image:
+def load_image(path: str | Path, *, prepare=None) -> Image:
     """Load supported samples at their original integer depth, without scaling."""
-    return _read(Path(path).resolve(), decode=True)
+    return _read(Path(path).resolve(), decode=True, prepare=prepare)
 
 
 def is_original(target: Path, originals) -> bool:

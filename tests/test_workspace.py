@@ -140,10 +140,10 @@ def test_batch_releases_thumbnails_before_display(window, series, monkeypatch):
     observed, warnings = [], []
     read, show = workspace.load_image, window.show_path
 
-    def load(path):
+    def load(path, **kwargs):
         if path == series[1]:
             raise MemoryError()
-        image = read(path)
+        image = read(path, **kwargs)
         observed.append(weakref.ref(image.pixels))
         return image
 
@@ -429,11 +429,11 @@ def reads(monkeypatch):
     log, load, digest = Reads(), workspace.load_image, workspace.file_digest
     log.pixels = []
 
-    def slow(path):
+    def slow(path, **kwargs):
         assert threading.current_thread() is not threading.main_thread()
         log.append(path)
         time.sleep(log.pause)
-        image = load(path)
+        image = load(path, **kwargs)
         log.pixels.append(weakref.ref(image.pixels))
         return image
 
@@ -455,6 +455,27 @@ def when_shown(action):
     def look():
         action() if progress() else QTimer.singleShot(10, look)
     QTimer.singleShot(0, look)
+
+
+def test_slow_import_stages(window, series, reads, monkeypatch):
+    from microfig_studio.ui import workspace
+
+    w = window.workspace
+    labels, headings = [], []
+    decode, thumb, arrange = image_io._decode, workspace.thumbnail, w.arrange
+    reads.pause = 0.45
+    monkeypatch.setattr(image_io, "_decode", lambda page: time.sleep(0.15) or decode(page))
+    monkeypatch.setattr(workspace, "thumbnail", lambda image: time.sleep(0.15) or thumb(image))
+    monkeypatch.setattr(w, "arrange", lambda: headings.append(w.title.text()) or arrange())
+    timer = QTimer()
+    timer.timeout.connect(lambda: labels.append(progress().labelText()) if progress() else None)
+    timer.start(10)
+    assert w.open(series[:2])
+    timer.stop()
+    for stage in ("Checking file…", "Reading image…", "Preparing preview…"):
+        assert f"Opening 1 / 2   sample.tif\n{stage}" in labels
+    assert headings == ["Preparing image list…"]
+    assert w.title.text() == "Images   2"
 
 
 def test_window_stays_alive_while_reading(window, series, reads):
@@ -491,9 +512,9 @@ def test_unexpected_error_is_reported(window, series, monkeypatch):
     from microfig_studio.ui import workspace
     load, warnings = workspace.load_image, []
 
-    def odd(path):
+    def odd(path, **kwargs):
         assert path != series[1], "odd"
-        return load(path)
+        return load(path, **kwargs)
 
     monkeypatch.setattr(workspace, "load_image", odd)
     monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args[-1]))
@@ -624,10 +645,37 @@ def test_slow_switch_can_be_cancelled(window, series, reads):
     assert w.current is w.entries[1] and window.image.info.path == series[1]
 
 
+def test_only_oldest_is_released_before_read(window, series, reads, monkeypatch, tmp_path):
+    w = window.workspace
+    assert w.open(series)
+    # Cache order is B, C, A (displayed). Releasing B alone makes room for D.
+    incoming = tmp_path / "large.tif"
+    tif.imwrite(incoming, np.zeros((512, 512), "u1"))
+    need = 3 * 512 * 512
+    monkeypatch.setattr(image_io, "free_memory", lambda: need - int(series[1] in w.recent.images))
+    monkeypatch.setattr(image_io, "keep_limit", lambda kept: 10**9)
+    assert w.open([incoming])
+    assert reads == [*series, incoming]
+    assert list(w.recent.images) == [series[2], series[0], incoming]
+    assert reads.pixels[1]() is None
+
+
+def test_refusal_keeps_displayed_image(window, series, monkeypatch):
+    w = window.workspace
+    assert w.open(series[:2])
+    current = window.image
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args[-1]))
+    monkeypatch.setattr(image_io, "free_memory", lambda: 0)
+    assert not w.open(series[2:])
+    assert window.image is current and w.recent.get(series[0]) is current
+    assert len(warnings) == 1 and "memory" in warnings[0]
+
+
 def test_memory_is_freed_before_refusing(window, series, reads, monkeypatch):
     w = window.workspace
     assert w.open(series[:2])
-    monkeypatch.setattr(image_io, "free_memory", lambda: 0 if w.recent.images else 10**9)
+    monkeypatch.setattr(image_io, "free_memory", lambda: 0 if series[1] in w.recent.images else 10**9)
     assert w.open(series[2:]) and len(w.entries) == 3
 
 

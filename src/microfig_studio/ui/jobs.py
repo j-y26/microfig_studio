@@ -13,6 +13,11 @@ class Job(QThread):
         self.items, self.work, self.name = list(items), work, name
         self.results = []  # Item, value and error
 
+    def stage(self, text):
+        """Update the current item's label without advancing the file count."""
+        index = len(self.results)
+        self.progress.emit(index, f"{self.name(self.items[index])}\n{text}")
+
     def run(self):
         for index, item in enumerate(self.items):
             if self.isInterruptionRequested():

@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from time import monotonic
 
 from PySide6.QtCore import QItemSelectionModel, QSignalBlocker, QSize, Qt
 from PySide6.QtGui import QColor, QIcon, QPixmap
@@ -12,7 +13,7 @@ from PySide6.QtWidgets import (
 
 from ..calibration import Calibration, CalibrationProfile, Candidate, Spacing
 from .. import image_io
-from ..image_io import LowMemory, file_digest, load_image
+from ..image_io import file_digest, load_image
 from ..matching import close, contradictions, differences, find, offers
 from ..models import ImageInfo
 from ..profiles import Preset
@@ -169,6 +170,18 @@ class Recent:
     def size(self):
         return sum(image.pixels.nbytes for image in self.images.values())
 
+    def make_room(self, need, current):
+        """Release only inactive images, oldest first. The viewer still owns the current pixels."""
+        free = image_io.free_memory()
+        if free is None or free >= need:
+            return
+        for path in list(self.images):
+            if path != current:
+                del self.images[path]
+                free = image_io.free_memory()
+                if free is None or free >= need:
+                    break
+
     def trim(self, need=0):
         """Release the oldest images until the rest fits and the needed bytes are free. Keep the last one."""
         while len(self.images) > 1:
@@ -311,20 +324,31 @@ class Workspace(QWidget):
         a, b = source.info.acquisition.spacing, entry.info.acquisition.spacing
         return bool(a and b and a.y is not None and b.y is not None and close(a, b))
 
-    def read(self, path):
+    def read(self, path, job):
         """Runs beside the window, so it must not touch widgets. Return the verified file version and pixels."""
         if path.suffix.lower() not in (".tif", ".tiff"):
             raise ValueError("Choose a .tif or .tiff image.")
+        current = self.current.info.path if self.current else None
+
+        def prepare(needed):
+            self.recent.make_room(needed, current)
+            job.stage("Reading image…")
+
+        job.stage("Checking file…")
         version = stamp(path)
         try:
-            image = load_image(path)
-        except (LowMemory, MemoryError):
-            if not self.recent.images:
+            image = load_image(path, prepare=prepare)
+        except MemoryError:
+            # An unexpected allocation failure can occur even with a good estimate.
+            # Retry once without optional cached pixels, including on systems with no memory report.
+            inactive = [p for p in self.recent.images if p != current]
+            if not inactive:
                 raise
+            for p in inactive:
+                del self.recent.images[p]
             image = None
         if image is None:
-            self.recent.images.clear()
-            image = load_image(path)
+            image = load_image(path, prepare=prepare)
         if stamp(path) != version:
             raise ValueError(CHANGED)
         return version, image
@@ -335,8 +359,8 @@ class Workspace(QWidget):
         entry.check()
         image = self.recent.get(path)
         if image is None:
-            job = Job([path], lambda p: self.read(p)[1], lambda p: p.name)
-            if not run_job(self.owner, job, "Reading"):
+            job = Job([path], lambda p: self.read(p, job)[1], lambda p: p.name)
+            if not run_job(self.owner, job, "Opening"):
                 return None
             _, image, error = job.results[0]
             if error:
@@ -370,7 +394,8 @@ class Workspace(QWidget):
         defaults = Edits(editor.style_settings(), unit=editor.unit, pixel_unit=panel.units.currentText())
 
         def read(path):
-            version, image = self.read(path)
+            version, image = self.read(path, job)
+            job.stage("Preparing preview…")
             # Switching back to an evicted image reuses its existing icon.
             result = image.info, version, image.digest, thumbnail(image)
             # The first one goes on screen. Keep the others only while there is room.
@@ -378,7 +403,8 @@ class Workspace(QWidget):
             return result
 
         job = Job(new, read, lambda p: p.name)
-        if not run_job(self.owner, job, "Reading"):
+        started = monotonic()
+        if not run_job(self.owner, job, "Opening"):
             for path in new:
                 self.recent.images.pop(path, None)
             return False
@@ -397,6 +423,11 @@ class Workspace(QWidget):
             QMessageBox.warning(self.owner, "Cannot open TIFF", "\n".join(errors))
         if not loaded:
             return False
+        # Building rows uses Qt widgets on the main thread. Paint the existing
+        # heading once for slow batches. arrange() restores the image count.
+        if len(loaded) > 1 and monotonic() - started >= 0.3:
+            self.title.setText("Preparing image list…")
+            self.title.repaint()
         self.entries += loaded
         for infos in group([e.info for e in self.entries if not e.alone]):
             members = [e for e in self.entries if e.info in infos]
