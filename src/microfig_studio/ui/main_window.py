@@ -3,18 +3,18 @@
 from dataclasses import replace
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QStandardPaths
+from PySide6.QtCore import Qt, QStandardPaths, QTimer
 from PySide6.QtGui import QActionGroup, QIcon, QImage, QShortcut
 from PySide6.QtWidgets import (
     QButtonGroup, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel,
-    QAbstractSpinBox, QCheckBox, QComboBox, QMainWindow, QMenu, QMessageBox, QPushButton, QScrollArea, QSpinBox,
+    QAbstractSpinBox, QApplication, QCheckBox, QComboBox, QMainWindow, QMenu, QMessageBox, QPushButton, QScrollArea, QSpinBox,
     QVBoxLayout, QWidget,
 )
 
 from ..calibration import convert_length
 from ..image_io import load_image
 from ..matching import Matches, find, offers
-from ..profiles import TEXT_SIZES, load, save
+from ..profiles import TEXT_SIZES, library_records, load, save
 from ..rendering import format_length
 from .editor import CalibrationEditor, ReferencePanel, ScaleBarEditor
 from .export import ExportDialog
@@ -69,6 +69,9 @@ class MainWindow(QMainWindow):
         self.settings, error = load(self.settings_path)
         # Leave unknown versions and broken files intact, including on exit.
         self.settings_error = f"{error}\nSettings and library are read-only." if error else ""
+        # The library file as last read or written. A missing one holds no records.
+        self.known = None if error else library_records(self.settings_path) or ((), ())
+        self.waiting = []  # Files from a second start while a dialog is open
         set_text_size(self.settings.text_size)
         self.output_folder = self.settings.output_folder
         self.export_options = self.settings.export
@@ -239,12 +242,29 @@ class MainWindow(QMainWindow):
         try:
             if self.settings_error:
                 raise ValueError(self.settings_error)
-            save(self.settings_path, settings)
+            self.known = save(self.settings_path, settings, self.known)
         except (ValueError, OSError) as error:
             QMessageBox.warning(self, "Settings not saved", str(error))
             return False
         self.settings = settings
         return True
+
+    def arrive(self, paths):
+        """A second start brings this window forward and adds its files."""
+        self.setWindowState(self.windowState() & ~Qt.WindowMinimized)
+        self.show()
+        front = QApplication.activeModalWidget() or self
+        front.raise_()
+        front.activateWindow()
+        self.waiting += paths
+        self.open_waiting()
+
+    def open_waiting(self):
+        if self.waiting and (QApplication.activeModalWidget() or self.job):
+            QTimer.singleShot(200, self, self.open_waiting)
+        elif self.waiting:
+            paths, self.waiting = self.waiting, []
+            self.workspace.open(paths)
 
     def preset_buttons(self):
         row = QHBoxLayout()

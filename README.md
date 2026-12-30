@@ -41,6 +41,11 @@ Use a graphical desktop. WSLg uses Wayland when available. Drop local TIFFs or s
 with Ctrl+O. Opening adds images to the list on the left and never replaces one that is
 already open. No edits are written to the source.
 
+MicroFig runs in one window per computer account. Starting it again brings the open window
+forward and adds any TIFFs you passed. If a dialog is open, they are added once it closes.
+Windows and WSL count separately. If the running copy does not respond, a message says so
+and no second window opens.
+
 | Control | Action |
 | --- | --- |
 | H, then drag | Pan. Middle-button drag works with any tool. |
@@ -348,6 +353,8 @@ and **Presets…** open the same window.
   nothing. Linked presets come along with their profiles. Confirm the selected profiles
   suit your setup before importing them. They can apply automatically to matching images.
   Importing only presets skips this confirmation.
+  One file can hold up to 1,000 profiles and presets and 5 MB. Damaged files, and files that give
+  the same field twice, are refused without changing your library.
 
 Files from earlier versions still open. Their facilities become collections, archived records
 return to the list, and a profile label is added to the end of the default name. Earlier versions cannot read a library saved by this one.
@@ -378,6 +385,11 @@ application configuration directory. **Library → Open folder** shows it
 | `library.json` | Profiles and presets, in the same format as an export |
 | `settings.json` | Text size, saved at once. Last appearance, output folder and export options, saved on closing |
 | `*.bak` | The previous version of each |
+
+`app.lock` in the same folder keeps MicroFig to one window. It is safe to ignore.
+
+MicroFig never writes over a library file that changed outside its window, for example a
+backup restored by hand. It asks you to restart instead, and then uses the new file.
 
 If either file cannot be read, both are left untouched and nothing is saved until
 it is repaired. Close the app and keep the damaged file before restoring a backup.

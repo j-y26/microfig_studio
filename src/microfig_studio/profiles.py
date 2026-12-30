@@ -18,6 +18,8 @@ from .naming import Options
 from .rendering import CORNERS, LENGTHS, SIDES, Style, default_margin_y
 
 VERSION = 1
+LIMIT = 5_000_000  # Bytes. A collection with thousands of profiles is far smaller.
+IMPORT_RECORDS = 1000  # In one imported file. Comparing many more would freeze the window.
 TEXT_SIZES = 90, 100, 115, 130, 150  # Percent
 DEFAULTS = 2  # Raise when remembered choices should follow new defaults once
 # Sizes of the first default look.
@@ -347,12 +349,24 @@ def _profile(data):
     return CalibrationProfile(**data)
 
 
+def _once(pairs):
+    """JSON readers keep the last of two equal keys, which could hide a different pixel size."""
+    result = dict(pairs)
+    if len(result) < len(pairs):
+        raise ValueError("The same key appears twice.")
+    return result
+
+
 def decode(raw: bytes) -> Settings:
     """Validate the entire document before accepting any records."""
     try:
-        data = json.loads(raw)
-        if type(data["version"]) is not int or data["version"] != VERSION:
+        if len(raw) > LIMIT:
+            raise ValueError("The file is too large.")
+        data = json.loads(raw, object_pairs_hook=_once)
+        if type(data["version"]) is not int or data["version"] < VERSION:
             raise ValueError("Unsupported settings version.")
+        if data["version"] > VERSION:
+            raise ValueError("It needs a newer version of MicroFig Studio.")
         ids = set()
         for kind in ("profiles", "presets"):
             names = set()
@@ -401,7 +415,7 @@ def decode(raw: bytes) -> Settings:
                 or type(settings.text_size) is not int or settings.text_size not in TEXT_SIZES):
             raise ValueError("Invalid session preferences.")
         return settings
-    except (AttributeError, KeyError, TypeError, OverflowError, ValueError) as exc:
+    except (AttributeError, KeyError, TypeError, OverflowError, RecursionError, ValueError) as exc:
         raise ValueError(f"Invalid MicroFig settings. {exc}") from exc
 
 
@@ -446,8 +460,30 @@ def load(path: Path) -> tuple[Settings, str]:
     return replace(session, profiles=merged.profiles, presets=merged.presets), "\n".join(errors)
 
 
-def save(path: Path, settings: Settings):
-    """Keep a recoverable previous version. Never overwrite unreadable settings."""
+def read_import(path: Path) -> Settings:
+    """Read a library from elsewhere without loading an oversized file."""
+    with path.open("rb") as stream:
+        library = decode(stream.read(LIMIT + 1))
+    if len(library.profiles) + len(library.presets) > IMPORT_RECORDS:
+        raise ValueError(f"The file holds more than {IMPORT_RECORDS:,} profiles and presets. Import it in parts.")
+    return library
+
+
+def library_records(path: Path):
+    """The profiles and presets in the library file itself, or None without a file."""
+    file = library_path(path)
+    if not file.exists():
+        return None
+    library = decode(file.read_bytes())
+    return library.profiles, library.presets
+
+
+def save(path: Path, settings: Settings, known=None):
+    """Keep a recoverable previous version. Never overwrite unreadable settings.
+
+    Known are the library records as last read or written, as this function returns them. With them, an
+    unchanged library is not written, and one that changed on disk since then is never overwritten.
+    """
     # The library uses the export format, so a copy of the file can be imported.
     # Write it first. An interrupted migration then leaves records in both, not neither.
     files = [(library_path(path), encode(settings, portable=True)),
@@ -458,9 +494,18 @@ def save(path: Path, settings: Settings):
         if file.exists():
             previous[file] = file.read_bytes()
             decode(previous[file])
+    disk = library_records(path)
+    guarded = known is not None and disk is not None
+    unchanged = guarded and (settings.profiles, settings.presets) == known
+    if unchanged:
+        files = files[1:]
+    elif guarded and disk != known:
+        raise ValueError("The library was changed outside this window. Restart MicroFig to use the new version.")
     for file, raw in files:
         if previous.get(file) == raw:
             continue
         if file in previous:
             _atomic(file.with_suffix(".bak"), previous[file])
         _atomic(file, raw)
+    # After leaving the file alone, a change on disk still counts as unseen.
+    return known if unchanged else library_records(path)

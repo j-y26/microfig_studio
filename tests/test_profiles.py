@@ -419,3 +419,70 @@ def test_preset_by_hand_says_so(fields):
     assert window.open_path(files[1])
     LibraryDialog(window, False).apply()
     assert window.editor.length.text() == "50" and "wider" not in window.status.text()
+
+
+def test_session_changes_leave_the_library_alone(window, profile, paths):
+    """A library restored by hand while the app is open must survive the text size and closing."""
+    window.save_settings(Settings().put(profile))
+    path = library_path(window.settings_path)
+    raw = encode(Settings().put(replace(profile, profile_id="restored", name="Restored")), portable=True)
+    path.write_bytes(raw)
+    window.text_sizes[115].trigger()
+    assert path.read_bytes() == raw and load(window.settings_path)[0].text_size == 115
+    window.used = True
+    window.close()
+    assert path.read_bytes() == raw
+
+
+def test_changed_library_is_not_overwritten(window, profile, monkeypatch):
+    window.save_settings(Settings().put(profile))
+    path = library_path(window.settings_path)
+    raw = encode(Settings().put(replace(profile, profile_id="restored", name="Restored")), portable=True)
+    path.write_bytes(raw)
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args[-1]))
+    before = window.settings
+    assert not window.save_settings(window.settings.put(replace(profile, profile_id="new", name="New")))
+    assert len(warnings) == 1 and "changed outside this window" in warnings[0]
+    assert path.read_bytes() == raw and window.settings == before
+
+
+def test_library_created_meanwhile_is_kept(window, profile, monkeypatch):
+    raw = encode(Settings().put(profile), portable=True)
+    library_path(window.settings_path).parent.mkdir(exist_ok=True)
+    library_path(window.settings_path).write_bytes(raw)
+    monkeypatch.setattr(QMessageBox, "warning", lambda *_: None)
+    assert not window.save_settings(window.settings.put(replace(profile, profile_id="new", name="New")))
+    assert library_path(window.settings_path).read_bytes() == raw
+
+
+def test_missing_library_is_written_again(window, profile):
+    window.save_settings(Settings().put(profile))
+    library_path(window.settings_path).unlink()
+    assert window.save_settings(replace(window.settings, text_size=115))
+    assert load(window.settings_path)[0].profiles == (profile,)
+
+
+def nested():
+    return b"[" * 100_000 + b"]" * 100_000
+
+
+@pytest.mark.parametrize("change,message", [
+    (lambda raw: nested(), "Invalid"),
+    (lambda raw: raw.replace(b'"x":', b'"x": 9, "x":', 1), "twice"),
+    (lambda raw: raw.replace(b'"version": 1', b'"version": 1, "version": 1', 1), "twice"),
+    (lambda raw: raw + b" " * 5_000_000, "too large"),
+    (lambda raw: raw.replace(b'"version": 1', b'"version": 99', 1), "needs a newer version of MicroFig Studio"),
+], ids=["nested", "twice", "twice at the top", "size", "newer"])
+def test_unsafe_json(profile, change, message):
+    raw = encode(Settings().put(profile), portable=True)
+    assert change(raw) != raw
+    with pytest.raises(ValueError, match=message):
+        decode(change(raw))
+
+
+def test_damaged_library_still_starts(qt, tmp_path):
+    path = tmp_path / "settings.json"
+    library_path(path).write_bytes(nested())
+    window = MainWindow(path)
+    assert window.settings_error and library_path(path).read_bytes() == nested()

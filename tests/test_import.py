@@ -4,11 +4,11 @@ from dataclasses import replace
 
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QFileDialog
+from PySide6.QtWidgets import QFileDialog, QMessageBox
 from test_manager import full, group, record  # noqa: F401
 
 from microfig_studio.calibration import Fingerprint, Spacing
-from microfig_studio.profiles import Preset, Settings, decode, encode
+from microfig_studio.profiles import Preset, Settings, decode, encode, library_path
 from microfig_studio.rendering import Style
 from microfig_studio.ui.library import ImportDialog, LibraryDialog
 
@@ -186,3 +186,21 @@ def test_export_the_open_group(full, tmp_path, monkeypatch):  # noqa: F811
     browser.export_group.trigger()
     assert suggested == ["North.json", "North - Alpha.json"]
     assert [len(decode((tmp_path / f"{n}.json").read_bytes()).profiles) for n in (1, 2)] == [4, 3]
+
+
+@pytest.mark.parametrize("raw,message", [
+    (None, "1,000"), (b" " * 5_000_001, "too large"), (b"[" * 100_000 + b"]" * 100_000, "Invalid")], ids=["records", "size", "nested"])
+def test_import_refuses_politely(window, tmp_path, monkeypatch, raw, message):
+    if raw is None:
+        raw = encode(Settings(presets=tuple(Preset(f"P{i}", Style()) for i in range(1001))), portable=True)
+    path = tmp_path / "shared.json"
+    path.write_bytes(raw)
+    warnings = []
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_: (str(path), ""))
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args[-1]))
+    before = window.settings
+    dialog = LibraryDialog(window, True)
+    monkeypatch.setattr(dialog, "import_library", lambda *_: pytest.fail("No preview expected"))
+    dialog.import_file()
+    assert len(warnings) == 1 and message in warnings[0]
+    assert window.settings == before and not library_path(window.settings_path).exists()

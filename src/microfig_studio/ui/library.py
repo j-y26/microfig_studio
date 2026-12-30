@@ -25,7 +25,7 @@ from ..matching import (
     suggest_lens,
 )
 from ..online import INDEX, Source, parse_index
-from ..profiles import Preset, Settings, decode, encode, library_path
+from ..profiles import Preset, Settings, decode, encode, library_path, read_import
 from ..rendering import LENGTHS, format_length
 from .editor import field, number
 from .preset_editor import PresetDialog, current_preset
@@ -1589,7 +1589,7 @@ class LibraryDialog(QDialog):
         if not path:
             return
         try:
-            other = decode(Path(path).read_bytes())
+            other = read_import(Path(path))
         except (OSError, ValueError) as error:
             QMessageBox.warning(self, "Library import failed", str(error))
             return

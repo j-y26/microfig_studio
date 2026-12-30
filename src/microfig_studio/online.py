@@ -8,11 +8,10 @@ import re
 from PySide6.QtCore import QCoreApplication, QObject, QUrl, Signal
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkProxyFactory, QNetworkReply, QNetworkRequest
 
-from .profiles import decode
+from .profiles import LIMIT, decode
 
 INDEX = "index.json"
 VERSION = 1
-LIMIT = 5_000_000  # Bytes. A collection with thousands of profiles is far smaller.
 TIMEOUT = 15_000  # Milliseconds without any data
 FILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.json")  # Never a path
 
