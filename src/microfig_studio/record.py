@@ -3,7 +3,6 @@
 from base64 import b64decode, b64encode
 from dataclasses import asdict, replace
 from datetime import UTC, date, datetime
-from importlib.metadata import PackageNotFoundError, version
 import json
 from pathlib import Path
 
@@ -11,19 +10,13 @@ import numpy as np
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice
 from PySide6.QtGui import QImage
 
+from . import app_version
 from .image_io import ImageError, load_image
 from .models import Image
 from .profiles import LIMIT, _once, _style
 from .rendering import Annotation, blend
 
 FORMAT, RECORD_VERSION = "microfig-export", 1
-
-
-def _app_version():
-    try:
-        return version("microfig-studio")
-    except PackageNotFoundError:  # A source checkout that was never installed
-        return ""
 
 
 def _png(rgba: np.ndarray) -> str:
@@ -53,7 +46,7 @@ def encode_record(annotation: Annotation, digest: bytes, files: dict[Path, bytes
                for index, (path, value) in enumerate(files.items())]
     outputs[0]["compression"] = compression
     data = dict(
-        format=FORMAT, version=RECORD_VERSION, app_version=_app_version(),
+        format=FORMAT, version=RECORD_VERSION, app_version=app_version(),
         created=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         source=dict(name=info.path.name, sha256=digest.hex(), width=info.width, height=info.height,
                     channels=info.channels, dtype=info.dtype, photometric=info.photometric.lower()),

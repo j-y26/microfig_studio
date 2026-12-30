@@ -15,6 +15,7 @@ from ..calibration import convert_length
 from ..matching import Matches, find, offers
 from ..profiles import TEXT_SIZES, library_records, load, save
 from ..rendering import format_length
+from . import ASSETS
 from .editor import CalibrationEditor, ReferencePanel, ScaleBarEditor
 from .export import ExportDialog
 from .library import LibraryDialog, RecordDialog
@@ -90,7 +91,7 @@ class MainWindow(QMainWindow):
 
         self.header, top = strip("header", 64)
         brand = label()
-        brand.setPixmap(icon("brand").pixmap(26, 26, QIcon.Normal, QIcon.On))
+        brand.setPixmap(QIcon(str(ASSETS / "branding/app_icon.svg")).pixmap(26, 26))
         top.addWidget(brand)
         top.addSpacing(6)
         top.addWidget(label("MicroFig Studio", "heading"))

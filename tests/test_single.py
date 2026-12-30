@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from threading import Timer
 import time
 
 import numpy as np
@@ -157,6 +158,89 @@ def test_main_keeps_every_letter(qt, first, tmp_path):
     until(qt, lambda: child.poll() is not None)
     assert child.returncode == 0
     assert first.received == [[str(tmp_path.resolve() / name) for name in names]]
+
+
+def test_files_sent_while_loading(qt, tmp_path):
+    """The first copy cannot open files yet, but it has already confirmed them."""
+    code = """
+import os
+from microfig_studio.ui.workspace import Workspace
+def opened(self, paths):
+    print(*paths, flush=True)
+    os._exit(0)
+Workspace.open = opened
+""" + MAIN
+    child = run(code, tmp_path)
+    try:
+        end = time.monotonic() + 30
+        while not (tmp_path / "app.lock").exists():
+            assert time.monotonic() < end and child.poll() is None
+            time.sleep(0.01)
+        second = SingleInstance(tmp_path)
+        while not second.send([tmp_path / "later.tif"], 5000):
+            assert time.monotonic() < end and child.poll() is None
+        assert child.communicate(timeout=30)[0].split() == [str((tmp_path / "later.tif").resolve())]
+    finally:
+        child.kill()
+        child.communicate()
+
+
+def test_second_start_waits_for_a_slow_one(tmp_path):
+    """Loading blocks the first copy. It is busy, not broken."""
+    code = """
+import time
+from microfig_studio.ui.splash import Splash
+step = Splash.step
+def slow(self, text):
+    step(self, text)
+    if text.startswith("Preparing"):
+        print("loading", flush=True)
+        time.sleep(7)
+Splash.step = slow
+""" + MAIN
+    one = run(code, tmp_path)
+    two = None
+    deadline = Timer(30, one.kill)
+    deadline.start()
+    try:
+        assert one.stdout.readline().strip() == "loading"
+        two = run(MAIN, tmp_path)
+        assert two.wait(timeout=20) == 0
+    finally:
+        deadline.cancel()
+        for child in filter(None, (one, two)):
+            child.kill()
+            child.communicate()
+
+
+@pytest.mark.parametrize("action", ["QTest.mouseClick(self, Qt.LeftButton)", "self.close()"])
+def test_dismissed_splash_keeps_running(tmp_path, action):
+    code = f"""
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
+from microfig_studio.ui.main_window import MainWindow
+from microfig_studio.ui.splash import Splash
+MainWindow.closeEvent = lambda *_: print("main window was closed", flush=True)
+step = Splash.step
+def dismiss(self, text):
+    step(self, text)
+    if text == "Ready":
+        {action}
+        print("dismissed", flush=True)
+Splash.step = dismiss
+""" + MAIN
+    child = run(code, tmp_path)
+    deadline = Timer(30, child.kill)  # Reading would wait forever
+    deadline.start()
+    try:
+        assert child.stdout.readline().strip() == "dismissed"
+        time.sleep(3)
+        # Something else on the desktop can close the window. Say so if it did.
+        assert child.poll() is None, child.stdout.read() or "The app quit by itself"
+    finally:
+        deadline.cancel()
+        child.kill()
+        child.communicate()
 
 
 @pytest.fixture

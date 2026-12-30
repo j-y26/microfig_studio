@@ -41,6 +41,8 @@ Use a graphical desktop. WSLg uses Wayland when available. Drop local TIFFs or s
 with Ctrl+O. Opening adds images to the list on the left and never replaces one that is
 already open. No edits are written to the source.
 
+A splash screen shows the version and what is loading for at least 1.5 seconds. Click it to skip the wait.
+
 MicroFig runs in one window per computer account. Starting it again brings the open window
 forward and adds any TIFFs you passed. If a dialog is open, they are added once it closes.
 Windows and WSL count separately. If the running copy does not respond, a message says so
@@ -557,3 +559,7 @@ publication. Each destination is checked again immediately before writing. TIFF 
 are separate filesystem operations. On drives without hard links, MicroFig creates a
 new file exclusively and copies the verified bytes. An interrupted copy can leave a partial
 file, which the error report identifies.
+
+## License
+
+© 2027 Jielin Yang. MicroFig Studio is licensed under [GPL-3.0](LICENSE).

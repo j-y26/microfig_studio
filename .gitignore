@@ -21,6 +21,7 @@ outputs/
 *.[Pp][Nn][Gg]
 *.[Jj][Pp][Gg]
 *.[Jj][Pp][Ee][Gg]
+!src/microfig_studio/ui/assets/branding/splash.png
 *.nd2
 *.lif
 *.czi

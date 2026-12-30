@@ -1,12 +1,13 @@
 """Dark workspace palette and small, resolution-independent tool icons."""
 
-from pathlib import Path
 import re
 
 from PySide6.QtCore import QPoint, QSize, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QToolButton, QWidget
+
+from . import ASSETS
 
 STYLE = """
 QWidget { color: #e9eef3; font-size: 16px; }
@@ -94,7 +95,7 @@ def stylesheet() -> str:
     """The style at the current text size. Hairlines of 1 or 2 px stay sharp."""
     scaled = re.sub(r"\b(\d+)px", lambda m: m[0] if int(m[1]) <= 2 else f"{px(int(m[1]))}px", STYLE)
     for name in ("check", "chevron"):
-        scaled = scaled.replace(f'"{name.upper()}"', f'"{Path(__file__).with_name(name + ".svg").as_posix()}"')
+        scaled = scaled.replace(f'"{name.upper()}"', f'"{(ASSETS / "icons" / f"{name}.svg").as_posix()}"')
     return scaled
 
 
@@ -135,7 +136,6 @@ def set_text_size(percent: int, window=None):
                 _fit(widget)
 
 _PATHS = {
-    "brand": "M2 8V2H8 M16 2H22V8 M22 16V22H16 M8 22H2V16 M7 17H17",
     "pan": ("M7 12V6a1.5 1.5 0 0 1 3 0v4V3.5a1.5 1.5 0 0 1 3 0V10 5"
             "a1.5 1.5 0 0 1 3 0v6-3a1.5 1.5 0 0 1 3 0v6q0 4-3 7H9"
             "l-6-8q-1-2 1-2l3 3Z"),
