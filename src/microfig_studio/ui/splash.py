@@ -10,15 +10,18 @@ from PySide6.QtWidgets import QApplication, QSplashScreen, QWidget
 from .. import app_version
 from . import ASSETS
 
-WIDTH = 720  # Sizes in this file are given for this width
+WIDTH = 720  # Text sizes and positions in this file are given for this width
+SHARE = 0.45  # Of the screen width, and at most of its height
 SECONDS = 1.5  # Shortest time on screen
 
 
 class Splash(QSplashScreen):
-    def __init__(self, image: Path = ASSETS / "branding/splash.png", available: QSize | None = None):
+    def __init__(self, image: Path = ASSETS / "branding/splash.png", display: QSize | None = None):
         screen = QApplication.primaryScreen()
-        available = available or screen.availableSize()
-        width, ratio = min(WIDTH, round(available.width() * 0.8)), screen.devicePixelRatio()
+        display, ratio = display or screen.size(), screen.devicePixelRatio()
+        # The artwork is twice as wide as high. Small screens get 600 px if that fits, to keep the text readable.
+        width = min(display.width() * SHARE, display.height() * SHARE * 2)
+        width = round(min(max(width, 600), display.width() * 0.9))
         pixmap = QPixmap(str(image))
         if not pixmap.isNull():
             pixmap = pixmap.scaledToWidth(round(width * ratio), Qt.SmoothTransformation)
@@ -56,7 +59,7 @@ class Splash(QSplashScreen):
 
     def drawContents(self, painter):
         font = self.font()
-        font.setPixelSize(max(1, round(11 * self.scale)))
+        font.setPixelSize(max(10, round(11 * self.scale)))
         painter.setFont(font)
         # Baselines, measured up from the bottom edge.
         rows = [(57, self.lines[0], "#a9b5c0"), (42, self.lines[1], "#a9b5c0"), (19, self.message(), "#dce5eb")]

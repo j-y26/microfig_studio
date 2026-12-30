@@ -23,9 +23,13 @@ def test_text(qt, monkeypatch):
     assert Splash().lines[0] == "MicroFig Studio"
 
 
-@pytest.mark.parametrize("screen, width", [(QSize(1920, 1080), 720), (QSize(800, 600), 640)])
+@pytest.mark.parametrize("screen, width", [
+    ((1366, 768), 615), ((1920, 1080), 864), ((2560, 1440), 1152), ((3840, 2160), 1728),
+    ((3440, 1440), 1296),  # Ultrawide: limited by the height
+    ((1080, 1920), 600), ((800, 600), 600), ((500, 400), 450)])  # Narrow: readable, but never cut off
 def test_size(qt, screen, width):
-    assert Splash(available=screen).pixmap().deviceIndependentSize().width() == pytest.approx(width, abs=1)
+    size = Splash(display=QSize(*screen)).pixmap().deviceIndependentSize()
+    assert size.width() == pytest.approx(width, abs=1) and size.height() == pytest.approx(width / 2, abs=1)
 
 
 def test_missing_image_is_harmless(qt, tmp_path):
