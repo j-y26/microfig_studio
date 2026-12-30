@@ -1,6 +1,6 @@
 """Show which saved profile fits the open image, and why."""
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import (
     QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
 )
@@ -88,7 +88,7 @@ class ProfileCard(QFrame):
         self.grid.setSpacing(6)
         self.buttons, self.names, self.columns = [], [], 1
         layout.addWidget(self.options)
-        row = QHBoxLayout()
+        self.actions = row = QHBoxLayout()
         self.browse = QPushButton("Browse…", objectName="action")
         self.browse.setToolTip("Search, manage and import profiles")
         self.save = QPushButton("Save as profile…", objectName="action")
@@ -110,6 +110,16 @@ class ProfileCard(QFrame):
         self.title.show_text(head)
         self.subtitle.show_text(rest)
 
+    def minimumSizeHint(self):
+        """Fit the panel instead of widening it. The buttons below adapt to the width."""
+        return QSize(0, super().minimumSizeHint().height())
+
+    def stack_actions(self):
+        """Put the two buttons above each other only when they do not fit side by side."""
+        shown = [b for b in (self.browse, self.save) if not b.isHidden()]
+        needed = sum(b.sizeHint().width() for b in shown) + self.actions.spacing() * (len(shown) - 1)
+        self.actions.setDirection(QHBoxLayout.TopToBottom if needed > self.inner_width() else QHBoxLayout.LeftToRight)
+
     def inner_width(self):
         margins = self.layout().contentsMargins()
         return self.width() - margins.left() - margins.right()
@@ -117,6 +127,23 @@ class ProfileCard(QFrame):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.show_name()
+        self.arrange_buttons()
+        self.stack_actions()
+
+    def arrange_buttons(self):
+        """Use as many equal columns as the measured names allow, or one with shortened names."""
+        longest = max(map(len, self.names), default=0)
+        most = 3 if longest <= 6 else 2 if longest <= 13 else 1
+        for button, name in zip(self.buttons, self.names):
+            button.setText(name)
+            button.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
+        widest = max((b.sizeHint().width() for b in self.buttons), default=0)
+        gap = self.grid.spacing()
+        self.columns = next((n for n in range(most, 1, -1) if n * (widest + gap) - gap <= self.inner_width()), 1)
+        for i, button in enumerate(self.buttons):
+            if self.columns == 1:
+                button.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)  # Never widen the panel
+            self.grid.addWidget(button, i // self.columns, i % self.columns)
         self.shorten_buttons()
 
     def shorten_buttons(self):
@@ -141,17 +168,12 @@ class ProfileCard(QFrame):
         if len(set(names)) < len(names):  # The same objective on several microscopes
             names = [f"{n} · {p.instrument or p.collection}" for n, p in zip(names, profiles)]
         self.names = names
-        longest = max(map(len, names), default=0)
-        self.columns = columns = 3 if longest <= 6 else 2 if longest <= 13 else 1
-        for i, (name, profile) in enumerate(zip(names, profiles)):
+        for name, profile in zip(names, profiles):
             button = QPushButton(name, objectName="action")
             button.setToolTip(f"{title(profile)} · {profile.instrument or 'Unknown microscope'} · {format_length(profile.spacing.x)} µm/px")
             button.clicked.connect(lambda checked=False, p=profile: (self.adding if self.adds else self.chosen).emit(p))
-            if columns == 1:
-                button.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)  # Never widen the panel
-            self.grid.addWidget(button, i // columns, i % columns)
             self.buttons.append(button)
-        self.shorten_buttons()
+        self.arrange_buttons()
         self.options.setVisible(bool(profiles))
 
     def refresh(self, info, matches, profile, title, preset, candidate, *, pending, spacing):
@@ -207,3 +229,4 @@ class ProfileCard(QFrame):
         self.browse.setVisible(self.start is None)
         self.save.setText(f"Add a profile for {size}" if self.start else "Save as new…" if profile else "Save as profile…")
         self.save.setEnabled(self.start is not None or spacing is not None)
+        self.stack_actions()

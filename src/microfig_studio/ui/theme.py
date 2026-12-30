@@ -178,7 +178,7 @@ class RailButton(QToolButton):
         self.setIcon(icon(symbol))
         self.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
         self.setCheckable(True)
-        fix(self, 66, 62, icon=24)
+        fix(self, 72, 62, icon=24)
         self.alert = ""
         self.mark("")
 

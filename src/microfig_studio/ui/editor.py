@@ -264,7 +264,7 @@ class CalibrationEditor(QWidget):
             value.setMinimumWidth(0)
             self.values[title] = value
             name = QLabel(title, objectName="muted")
-            fix(name, 88)
+            fix(name, 92)
             self.form_of(title).addRow(name, value)
         layout.addLayout(self.setup)
         self.details = QPushButton("More details ▸", objectName="disclosure")

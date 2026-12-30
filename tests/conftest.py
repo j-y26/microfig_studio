@@ -52,4 +52,16 @@ def window(qt, tmp_path):
     yield widget
     widget.close()
     widget.deleteLater()
-    qt.processEvents()
+
+
+@pytest.fixture(autouse=True)
+def no_leftover_windows():
+    """A dialog left open by one test would receive the mouse moves of a later one."""
+    yield
+    from PySide6.QtCore import QEvent
+    from PySide6.QtWidgets import QApplication
+    if QApplication.instance():
+        for widget in QApplication.topLevelWidgets():
+            widget.close()
+        # Tests have no event loop, so deleteLater needs this to take effect.
+        QApplication.sendPostedEvents(None, QEvent.DeferredDelete)

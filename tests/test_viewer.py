@@ -3,12 +3,19 @@
 import numpy as np
 import pytest
 import tifffile as tif
-from PySide6.QtCore import QLineF, QMimeData, QPoint, QPointF, Qt, QUrl
-from PySide6.QtGui import QDragEnterEvent, QDropEvent, QWheelEvent
+from PySide6.QtCore import QEvent, QLineF, QMimeData, QPoint, QPointF, Qt, QUrl
+from PySide6.QtGui import QDragEnterEvent, QDropEvent, QMouseEvent, QWheelEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QFileDialog, QLabel, QMessageBox
+from PySide6.QtWidgets import QApplication, QFileDialog, QLabel, QMessageBox
 
 from microfig_studio.profiles import TEXT_SIZES
+
+
+def hover(view, point, buttons=Qt.NoButton):
+    """Move over the canvas. QTest.mouseMove would move the real pointer on Windows, with uncertain timing."""
+    position = QPointF(point)
+    QApplication.sendEvent(view, QMouseEvent(QEvent.MouseMove, position, view.mapToGlobal(position),
+                                             Qt.NoButton, buttons, Qt.NoModifier))
 
 
 @pytest.mark.parametrize("rgb", [False, True])
@@ -121,7 +128,7 @@ def test_zoom_pan_and_focus(window, paths, qt):
     assert view.scale * view.devicePixelRatioF() == pytest.approx(1)
     old_origin = QPointF(view.origin)
     QTest.mousePress(view, Qt.LeftButton, pos=QPoint(10, 10))
-    QTest.mouseMove(view, QPoint(50, 30))
+    hover(view, QPoint(50, 30), Qt.LeftButton)
     QTest.mouseRelease(view, Qt.LeftButton, pos=QPoint(50, 30))
     assert view.origin == old_origin + QPointF(40, 20)
     QTest.keyClick(view, Qt.Key_Z)
@@ -353,8 +360,7 @@ def test_reference_cursor_and_precision(window, paths, qt):
     end = (view.origin + view.reference.p2() * view.scale).toPoint()
     assert view.cursor().shape() == Qt.PointingHandCursor  # The pointer rests on the end just drawn
     for point, shape in ((end + QPoint(0, 40), Qt.CrossCursor), (end, Qt.PointingHandCursor)):
-        QTest.mouseMove(view, point)
-        qt.processEvents()
+        hover(view, point)
         assert view.cursor().shape() == shape
     # An end in the image corner is a valid fixed end, although Qt calls (0, 0) null.
     view.reference = QLineF(0, 0, 200, 0)
@@ -363,7 +369,7 @@ def test_reference_cursor_and_precision(window, paths, qt):
     assert view.anchor == QPointF(0, 0)
     QTest.mouseRelease(view, Qt.LeftButton, Qt.NoModifier, handle)
     window.pan.click()
-    QTest.mouseMove(view, end)
+    hover(view, end)
     assert view.cursor().shape() == Qt.OpenHandCursor
 
 

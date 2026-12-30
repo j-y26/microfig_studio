@@ -226,7 +226,7 @@ class MainWindow(QMainWindow):
         self.calibration.fit_units()
         self.workspace.fit_rows()
         room = self.screen().availableSize()
-        self.setMinimumSize(min(px(54 + 280 + 344 + 82) + 240, room.width()), min(px(520), room.height()))
+        self.setMinimumSize(min(px(54 + 280 + 344 + 88) + 240, room.width()), min(px(520), room.height()))
 
     def show_file_name(self):
         path = self.image.info.path
@@ -373,7 +373,7 @@ class MainWindow(QMainWindow):
 
     def make_rail(self):
         """Name every panel on the right edge, with room for later ones."""
-        rail, layout = strip("rail", 82, vertical=True)
+        rail, layout = strip("rail", 88, vertical=True)
         layout.setSpacing(6)
         self.info_tab = RailButton("Info", "File properties and display range", "info")
         self.calibration_tab = RailButton("Calibrate", "Microscope and pixel size", "calibrate")
@@ -505,8 +505,8 @@ class MainWindow(QMainWindow):
 
     def notify(self, text, details=""):
         """Report a finished action in the footer until the next change."""
-        self.status.setText(self.status.fontMetrics().elidedText(text, Qt.ElideMiddle, px(380)))
-        self.status.setToolTip(details)
+        self.status.setText(self.status.fontMetrics().elidedText(text, Qt.ElideMiddle, self.status.width()))
+        self.status.setToolTip(details or text)
 
     def export(self):
         if self.workspace.current and self.job is None:

@@ -572,10 +572,14 @@ class Workspace(QWidget):
             channel = member_name(stem, self.shot_name(entry.shot))
             name = name if channel == stem else channel
 
-        def short(text):
-            return metrics.elidedText(text, Qt.ElideMiddle, px(120) if entry.shot else px(124))
+        # The free width beside the thumbnail and close button. Padding and a scroll bar do not scale.
+        room = px(200) - (49 if entry.shot else 37)
+        mark = " •" if entry.changed else ""
 
-        entry.row.setText(0, short(name) + "\n" + short(state) + (" •" if entry.changed else ""))
+        def short(text, room):
+            return metrics.elidedText(text, Qt.ElideMiddle, room)
+
+        entry.row.setText(0, short(name, room) + "\n" + short(state, room - metrics.horizontalAdvance(mark)) + mark)
         note = "\nSettings changed since the last export" if entry.changed else ""
         conflict = f"\n{entry.shot.conflict}" if entry.shot and entry.shot.conflict else ""
         entry.row.setToolTip(0, f"{entry.info.path}\n{state}{note}{conflict}")

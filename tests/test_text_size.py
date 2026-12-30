@@ -55,7 +55,7 @@ def test_nothing_is_cut_off(window, qt, tmp_path, percent):
     row = window.workspace.current.row
     assert window.workspace.rows.visualItemRect(row).height() >= 2 * window.workspace.rows.fontMetrics().lineSpacing()
     # The smallest window still shows a usable canvas between both panels.
-    window.resize(theme.px(54 + 280 + 344 + 82) + 240, 800)
+    window.resize(theme.px(54 + 280 + 344 + 88) + 240, 800)
     qt.processEvents()
     assert window.viewer.width() >= 240
 
