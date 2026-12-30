@@ -8,9 +8,11 @@ import tifffile as tif
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QFileDialog, QMessageBox, QWidget
+from shiboken6 import ownedByPython
 
 from microfig_studio import COPYRIGHT, app_version
 from microfig_studio.ui import theme
+from microfig_studio.ui.title_bar import MenuBar
 from microfig_studio.ui.workspace import Workspace
 
 windows_only = pytest.mark.skipif(sys.platform != "win32", reason="Other systems keep their own title bar")
@@ -111,6 +113,12 @@ def test_alt_stays_with_the_canvas(window, qt, images):
     QTest.keyRelease(window.viewer, Qt.Key_Alt)
     qt.processEvents()
     assert qt.focusWidget() is window.viewer
+
+
+def test_menu_style_is_freed_with_the_menus(window):
+    """If Python owned the style, it could free it before the window and crash at exit."""
+    menus = window.findChild(MenuBar)
+    assert menus.quiet.parent() is menus and not ownedByPython(menus.quiet)
 
 
 def test_menus_have_letters(window):

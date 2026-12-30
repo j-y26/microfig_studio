@@ -24,7 +24,8 @@ class MenuBar(QMenuBar):
     def __init__(self):
         super().__init__()
         self.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Maximum)
-        self.quiet = NoAltTap()  # Qt does not keep a style alive
+        self.quiet = NoAltTap()
+        self.quiet.setParent(self)  # Otherwise Python may free it before the menu bar at exit
         self.setStyle(self.quiet)
 
 
