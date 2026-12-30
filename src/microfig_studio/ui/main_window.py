@@ -81,6 +81,7 @@ class MainWindow(QMainWindow):
         self.limits = (0, 65535)  # Last applied 16-bit display range
         self.depth = 16  # Detected or chosen bits of the current 16-bit image
         self.focus_mode = False
+        self.tucked = None  # The side area hidden for lack of room
         self.viewer = Viewer()
         self.setWindowTitle("MicroFig Studio")
         self.resize(1280, 800)
@@ -129,7 +130,7 @@ class MainWindow(QMainWindow):
         self.list_tool = button("", "Show or hide open images", symbol="queue")
         self.list_tool.setCheckable(True)
         self.list_tool.setChecked(True)
-        self.list_tool.toggled.connect(self.workspace.setVisible)
+        self.list_tool.toggled.connect(self.show_list)
         tools.addWidget(self.list_tool)
         rule = QFrame(objectName="rule")
         rule.setFixedHeight(1)
@@ -191,8 +192,7 @@ class MainWindow(QMainWindow):
                 QShortcut(key, self.viewer, activated=action, context=Qt.WidgetShortcut)
             else:
                 QShortcut(key, self, activated=action)
-        self.escape_reference = QShortcut("Escape", self, activated=self.cancel_reference)
-        self.escape_reference.setEnabled(False)
+        QShortcut("Escape", self, activated=self.escape)
         self.viewer.setFocus()  # Canvas keys work from the start
 
     def make_menus(self):
@@ -285,7 +285,40 @@ class MainWindow(QMainWindow):
         self.calibration.fit_units()
         self.workspace.fit_rows()
         room = self.screen().availableSize()
-        self.setMinimumSize(min(px(54 + 280 + 344 + 88) + 240, room.width()), min(px(520), room.height()))
+        # Windows draws the window up to 20 px narrower than its size.
+        self.setMinimumSize(min(self.full_width() + 20, room.width()), min(px(520), room.height()))
+        self.fit_sides()
+
+    def full_width(self):
+        """Both side areas, both strips and the smallest useful canvas."""
+        return px(54 + 280 + 344 + 88) + 240
+
+    def fit_sides(self, keep=None):
+        """Without room for both side areas, keep the one just opened. Bring the other back once there is room."""
+        if self.focus_mode:
+            return
+        if self.contentsRect().width() >= self.full_width():
+            tucked, self.tucked = self.tucked, None
+            if tucked is self.workspace:
+                self.list_tool.setChecked(True)
+            elif tucked and self.inspector.isHidden():
+                self.toggle_info()
+        elif self.list_tool.isChecked() and not self.inspector.isHidden():
+            if keep is self.workspace:
+                self.toggle_info()
+                self.tucked = self.inspector
+            else:
+                self.list_tool.setChecked(False)
+                self.tucked = self.workspace
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.fit_sides()
+
+    def show_list(self, on):
+        self.workspace.setVisible(on)
+        self.tucked = None
+        self.fit_sides(self.workspace)
 
     def show_file_name(self):
         path = self.image.info.path
@@ -469,7 +502,6 @@ class MainWindow(QMainWindow):
         """Reference drawing is available only while its calibration controls are visible."""
         panel = self.calibration
         self.viewer.set_reference_tool(enabled)
-        self.escape_reference.setEnabled(enabled)
         panel.standard.setVisible(not enabled)
         self.reference.setVisible(enabled)
         panel.next_button.setVisible(not enabled)
@@ -484,12 +516,15 @@ class MainWindow(QMainWindow):
             panel.apply_button.setEnabled(panel.reviewing_ome or (self.editor.spacing is not None and not panel.profile))
             self.subtitle.setText(self.panels[self.calibration_tab][1])
 
-    def cancel_reference(self):
+    def escape(self):
+        """Cancel a drag, then leave the reference tool, then return to the canvas."""
         if self.viewer.anchor is not None:
             self.viewer.anchor = None
             self.viewer.update()
-        else:
+        elif self.reference_tool.isChecked():
             self.pan.click()
+        else:
+            self.viewer.setFocus()
 
     def apply_reference(self):
         """Keep conflict handling and one-time sharing in the existing calibration workflow."""
@@ -515,9 +550,12 @@ class MainWindow(QMainWindow):
             self.toggle_focus()
         self.inspector.show()
         self.select_tab(tab)
+        self.fit_sides()
 
     def edit_bar(self):
         self.open_tab(self.bar_tab)
+        if self.image is not None:
+            self.editor.length.setFocus()
 
     def edit_calibration(self):
         self.open_tab(self.calibration_tab)
@@ -643,6 +681,8 @@ class MainWindow(QMainWindow):
         if not self.focus_mode:
             self.inspector.setVisible(self.inspector.isHidden())
             self.show_open_tab()
+            self.tucked = None
+            self.fit_sides()
 
     def toggle_focus(self):
         if not self.focus_mode:
@@ -655,6 +695,7 @@ class MainWindow(QMainWindow):
         self.rail.setVisible(not self.focus_mode)
         self.workspace.setVisible(not self.focus_mode and self.list_tool.isChecked())
         self.inspector.setVisible(not self.focus_mode and self.was_open)
+        self.fit_sides()  # The window may have changed size
         self.viewer.setFocus()  # Tab leaves focus mode only from the canvas
 
     def choose(self):

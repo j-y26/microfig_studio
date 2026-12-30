@@ -5,7 +5,7 @@ from pathlib import Path
 from time import monotonic
 
 from PySide6.QtCore import QItemSelectionModel, QSignalBlocker, QSize, Qt
-from PySide6.QtGui import QColor, QIcon, QPixmap
+from PySide6.QtGui import QColor, QIcon, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QHeaderView, QLabel, QMenu, QMessageBox, QPushButton, QTreeWidget,
     QTreeWidgetItem, QVBoxLayout, QWidget,
@@ -242,6 +242,8 @@ class Workspace(QWidget):
         self.rows.itemSelectionChanged.connect(self.select_shots)
         self.rows.itemExpanded.connect(self.folded)
         self.rows.itemCollapsed.connect(self.folded)
+        QShortcut(QKeySequence.Delete, self.rows, activated=lambda: self.close_entries(self.selected()),
+                  context=Qt.WidgetShortcut)
         layout.addWidget(self.rows)
         self.apply_button = QPushButton("Apply to all…", objectName="action")
         self.apply_button.setToolTip("Copy settings from the current image. Shows every change first.")

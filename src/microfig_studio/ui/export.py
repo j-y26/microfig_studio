@@ -8,8 +8,7 @@ from PySide6.QtCore import QSignalBlocker, Qt, QThread, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHeaderView,
-    QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QTreeWidget, QTreeWidgetItem,
-    QVBoxLayout,
+    QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QTreeWidgetItem, QVBoxLayout,
 )
 
 from ..calibration import convert_length
@@ -19,7 +18,7 @@ from ..naming import TOKENS, Options, clean, output_name, unique
 from ..record import encode_record
 from ..rendering import check_overlay_size, export, format_length, overlay_path, record_path
 from .jobs import run_job
-from .theme import px
+from .theme import ChoiceList, px
 
 FORMATS = [("Uncompressed", "none"), ("LZW", "lzw"), ("ZIP", "zip")]
 
@@ -212,10 +211,7 @@ class ExportDialog(QDialog):
         self.more.toggled.connect(lambda on: self.more.setText(f"Name pattern {'▾' if on else '▸'}"))
         self.more.toggled.connect(self.fit)
 
-        self.rows = QTreeWidget()
-        self.rows.setHeaderLabels(["Image", "Save as", ""])
-        self.rows.setRootIsDecorated(False)
-        self.rows.setSelectionMode(QAbstractItemView.NoSelection)
+        self.rows = ChoiceList(["Image", "Save as", ""])
         self.rows.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.rows.setToolTip("Double-click a name to change it.")
         self.rows.header().setSectionResizeMode(QHeaderView.Interactive)

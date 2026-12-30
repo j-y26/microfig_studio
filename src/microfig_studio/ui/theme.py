@@ -5,7 +5,7 @@ import re
 from PySide6.QtCore import QPoint, QSize, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import QToolButton, QWidget
+from PySide6.QtWidgets import QAbstractItemView, QToolButton, QTreeWidget, QWidget
 
 from . import ASSETS
 
@@ -178,6 +178,31 @@ def icon(name: str) -> QIcon:
             QSvgRenderer(svg.encode()).render(painter)
         result.addPixmap(pixmap, QIcon.Normal, state)
     return result
+
+
+class ChoiceList(QTreeWidget):
+    """Rows to tick by mouse or keyboard. The current row is marked while the list has the focus."""
+
+    def __init__(self, titles):
+        super().__init__()
+        self.setHeaderLabels(titles)
+        self.setRootIsDecorated(False)
+        self.setSelectionMode(QAbstractItemView.NoSelection)
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key_Space and self.currentItem():
+            self.setCurrentItem(self.currentItem(), 0)  # A click may have left another column current
+        super().keyPressEvent(event)
+
+    def drawRow(self, painter, option, index):
+        # Selection would replace the amber text, so only the background changes.
+        if self.hasFocus() and index.siblingAtColumn(0) == self.currentIndex().siblingAtColumn(0):
+            painter.fillRect(option.rect, QColor("#29313b"))
+        super().drawRow(painter, option, index)
+
+    def currentChanged(self, current, previous):
+        super().currentChanged(current, previous)
+        self.viewport().update()  # Qt repaints only the cell, not the whole row
 
 
 class RailButton(QToolButton):

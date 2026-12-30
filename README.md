@@ -55,7 +55,8 @@ start its local file receiver, it reports the problem and exits to protect open 
 | C, then drag | **Calibrate from reference**. Hold Shift to snap in 45° steps. Esc cancels the drag or leaves the tool. |
 | Z, then click | Zoom in. Alt-click zooms out. |
 | Right edge | **Info**, **Calibrate** and **Scale bar** open their panel. Click the open one again to hide it. An amber dot means the image needs a pixel size or a confirmation. |
-| B | Open the scale bar panel |
+| B | Open the scale bar panel and go to the length |
+| Esc | Return to the canvas |
 | Ctrl+W | Close the current image |
 | Ctrl+Shift+W | Close all images |
 | Wheel | Zoom around the pointer |
@@ -65,7 +66,7 @@ start its local file receiver, it reports the problem and exits to protect open 
 | Ctrl+Shift+O | Open all TIFFs directly inside a folder. Subfolders are left out. |
 | Ctrl+E | Export |
 | **View → Text size** | Make all text and panels smaller or larger, from 90 to 150%. Kept for later sessions. Images and exports do not change. |
-| I | Show or hide the right panel |
+| I | Show or hide the right panel. If the window is too narrow for the image list and this panel, opening one hides the other. |
 | Tab | Toggle focus mode while the canvas has focus. On Windows the window buttons stay. Navigate fields in the panel. |
 
 The display range maps stored values to screen brightness: the minimum and
@@ -137,8 +138,9 @@ toolbar to hide or show it.
   changed on disk, it is read again.
 - **•** marks settings changed since the image was opened or last exported. A profile that
   applies itself and the display range do not count as changes.
-- **Close** with ×, Ctrl+W or the right-click menu. Images with unexported changes ask once
-  whether to export, discard or cancel. Quitting asks the same. Edits are not kept after quitting.
+- **Close** with ×, Ctrl+W or the right-click menu. Delete closes the images selected in the list.
+  Images with unexported changes ask once whether to export, discard or cancel. Quitting asks the same.
+  Edits are not kept after quitting.
 
 ### Shots
 
@@ -173,6 +175,7 @@ the two buttons below the list cover all open images. Their text says which appl
 
 1. **Apply to…** copies pixel size, bar length or appearance from the current image. It lists
    the exact change for every image before anything happens. Untick any you want to leave alone.
+   Here and in **Export**, the arrow keys move between rows and Space ticks them.
    - Apply the source calibration first to enable pixel-size copying. Bar length and appearance
      can be copied while the pixel size is still a draft.
    - Amber rows require an explicit tick to replace a measurement or review a conflict.

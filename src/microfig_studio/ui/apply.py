@@ -5,14 +5,13 @@ from dataclasses import dataclass, replace
 from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox, QHeaderView, QLabel, QTreeWidget, QTreeWidgetItem,
-    QVBoxLayout,
+    QCheckBox, QDialog, QDialogButtonBox, QHeaderView, QLabel, QTreeWidgetItem, QVBoxLayout,
 )
 
 from ..matching import close, contradictions, differences, fingerprint
 from ..rendering import format_length
 from ..shots import copy_size
-from .theme import px
+from .theme import ChoiceList, px
 
 
 @dataclass(frozen=True, eq=False)
@@ -129,11 +128,7 @@ class ApplyDialog(QDialog):
                               "Files often cannot show the difference.", objectName="warning")
         self.caution.setWordWrap(True)
         layout.addWidget(self.caution)
-        self.rows = QTreeWidget()
-        self.rows.setHeaderLabels(["Image", "Change"])
-        self.rows.setRootIsDecorated(False)
-        self.rows.setSelectionMode(QAbstractItemView.NoSelection)
-        self.rows.setFocusPolicy(Qt.NoFocus)
+        self.rows = ChoiceList(["Image", "Change"])
         self.rows.header().setSectionResizeMode(QHeaderView.Interactive)
         self.rows.header().resizeSection(0, px(250))
         self.excluded = set()
