@@ -21,6 +21,7 @@ class Options:
     same_folder: bool = True
     compression: str = "lzw"
     overlay: bool = False
+    record: bool = True
 
 
 def clean(text: str) -> str:

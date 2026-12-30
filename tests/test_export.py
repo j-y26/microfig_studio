@@ -1,5 +1,6 @@
 """One dialog exports one or many images. Everything is written to temporary folders."""
 
+from dataclasses import replace
 import json
 import os
 
@@ -25,6 +26,8 @@ def ready(window, tmp_path):
         path.parent.mkdir(exist_ok=True)
         tif.imwrite(path, np.full((128, 256), len(files), "u2" if files else "u1"), metadata=None)
         files.append(path)
+    # Records have their own tests. Here the file lists show only the choices under test.
+    window.export_options = replace(window.export_options, record=False)
     w = window.workspace
     assert w.open(files)
     for entry in w.entries:
@@ -201,13 +204,13 @@ def test_existing_overlay_also_asks(ready, tmp_path, monkeypatch):
 def test_approval_excludes_new_sibling_path(ready, monkeypatch, existing_png):
     dialog = ExportDialog(ready)
     dialog.overlay.setChecked(True)
-    tiff, png = dialog.ready()[0].paths(True)
+    tiff, png = dialog.ready()[0].paths(dialog.options())
     old, late = (png, tiff) if existing_png else (tiff, png)
     old.write_bytes(b"old")
     reports = []
 
     def approve(output, remaining):
-        assert output.existing(True) == [old]
+        assert output.existing(dialog.options()) == [old]
         late.write_bytes(b"late arrival")
         return "overwrite", True
 
@@ -269,7 +272,7 @@ def test_failure_publishing_overlay_reports_saved_tiff(ready, monkeypatch):
     from microfig_studio.image_io import Destination
     dialog = ExportDialog(ready)
     dialog.overlay.setChecked(True)
-    tiff, png = dialog.ready()[0].paths(True)
+    tiff, png = dialog.ready()[0].paths(dialog.options())
     publish, reports = Destination.publish, []
 
     def fail_second(item, temporary):
@@ -321,7 +324,6 @@ def test_images_that_are_not_ready_say_why(window, ready, tmp_path):
 
 
 def test_overlay_preflight_only_blocks_oversized_rows(ready, monkeypatch):
-    from dataclasses import replace
     from PySide6.QtGui import QImageReader
 
     monkeypatch.setattr(QImageReader, "allocationLimit", lambda: 1)
@@ -396,7 +398,7 @@ def test_options_are_remembered(window, ready, tmp_path, monkeypatch):
     dialog.accept()
     assert window.close()
     again = MainWindow(window.settings_path)
-    assert again.export_options == Options("{name}_{pixel}", True, "zip", False)
+    assert again.export_options == Options("{name}_{pixel}", True, "zip", False, False)
     again.close()
 
 

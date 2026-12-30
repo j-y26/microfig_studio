@@ -1,6 +1,7 @@
 """One export window for one or many images. Writing happens on a worker, one verified file at a time."""
 
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 
 from PySide6.QtCore import QSignalBlocker, Qt, QThread, Signal
@@ -15,7 +16,8 @@ from ..calibration import convert_length
 from ..image_io import Destination, is_original, load_image, path_key
 from ..matching import fingerprint, lens
 from ..naming import TOKENS, Options, clean, output_name, unique
-from ..rendering import check_overlay_size, export, format_length, overlay_path
+from ..record import encode_record
+from ..rendering import check_overlay_size, export, format_length, overlay_path, record_path
 from .theme import px
 
 FORMATS = [("Uncompressed", "none"), ("LZW", "lzw"), ("ZIP", "zip")]
@@ -29,15 +31,17 @@ class Output:
     destinations: tuple[Destination, ...] = ()
     edits: object = None
     patch: object = None
+    title: str = ""  # Name of the profile when the export was confirmed
 
-    def paths(self, overlay):
-        return (self.target, overlay_path(self.target)) if overlay else (self.target,)
+    def paths(self, options):
+        return (self.target, *([overlay_path(self.target)] if options.overlay else ()),
+                *([record_path(self.target)] if options.record else ()))
 
-    def existing(self, overlay):
+    def existing(self, options):
         """Files that this output would replace."""
         if self.destinations:
             return [item.path for item in self.destinations if item.identity is not None]
-        return [p for p in self.paths(overlay) if p.exists() or p.is_symlink()]
+        return [p for p in self.paths(options) if p.exists() or p.is_symlink()]
 
 
 def report_dialog(parent, title, summary, lines):
@@ -91,7 +95,7 @@ def outputs(workspace, entries, options, folder, names):
     for entry, place, name, problem in planned:
         target = place / f"{chosen[entry]}.tif" if name else None
         output = Output(entry, target, problem)
-        if target and any(is_original(path, originals) for path in output.paths(options.overlay)):
+        if target and any(is_original(path, originals) for path in output.paths(options)):
             output = replace(output, problem="This is an open original. Choose another name.")
         result.append(output)
     return result
@@ -117,9 +121,12 @@ class ExportJob(QThread):
                 entry.check()
                 image = load_image(path)
                 entry.check(image)
+                edits = output.edits or entry.edits
+                record = partial(encode_record, patch, image.digest, compression=self.options.compression,
+                                 profile=edits.profile, title=output.title) if self.options.record else None
                 paths = export(image, patch, output.target, compression=self.options.compression,
                                overlay=self.options.overlay, destinations=output.destinations or None,
-                               protected=self.protected)
+                               protected=self.protected, record=record)
                 self.results[path] = (True, ", ".join(map(str, paths)))
             except FileExistsError as exc:
                 detail = f"{exc} was created in the meantime. Review the destination and retry."
@@ -179,6 +186,12 @@ class ExportDialog(QDialog):
         self.overlay = QCheckBox("Also save the scale bar alone as a transparent PNG")
         self.overlay.toggled.connect(self.refresh)
         layout.addWidget(self.overlay)
+        self.record = QCheckBox("Also save an export record")
+        self.record.setToolTip("A small .microfig.json file with the pixel size, scale bar and file checksums,\n"
+                               "enough to rebuild this image from the original.")
+        self.record.setChecked(saved.record)
+        self.record.toggled.connect(self.refresh)
+        layout.addWidget(self.record)
 
         self.more = QPushButton("Name pattern ▸", objectName="disclosure")
         self.more.setCheckable(True)
@@ -249,7 +262,7 @@ class ExportDialog(QDialog):
 
     def options(self):
         return Options(self.pattern.text(), not self.folder.currentData(), self.compression.currentData(),
-                       self.overlay.isChecked())
+                       self.overlay.isChecked(), self.record.isChecked())
 
     def entries(self):
         return self.scopes[self.scope.currentIndex()]
@@ -285,7 +298,7 @@ class ExportDialog(QDialog):
         with QSignalBlocker(self.rows):
             for index, output in enumerate(self.outputs):
                 row = self.rows.topLevelItem(index)
-                text, color = self.describe(output, options.overlay, brief=True)
+                text, color = self.describe(output, options, brief=True)
                 flags = row.flags()
                 row.setFlags(flags & ~Qt.ItemIsUserCheckable if output.problem else flags | Qt.ItemIsUserCheckable)
                 skip = output.problem or output.entry in self.skipped
@@ -299,7 +312,7 @@ class ExportDialog(QDialog):
             output = self.outputs[0]
             if output.entry not in self.names:
                 self.name.setText(output.target.stem if output.target else "")
-            text, color = self.describe(output, options.overlay)
+            text, color = self.describe(output, options)
             self.note.setText(f"{output.target}\n{text}" if output.target else text)
             self.note.setStyleSheet(f"color: {color};")
             self.fit()
@@ -308,7 +321,7 @@ class ExportDialog(QDialog):
             self.note.setStyleSheet("")
         self.count()
 
-    def describe(self, output, overlay, brief=False):
+    def describe(self, output, options, brief=False):
         if output.problem:
             return output.problem, "#f1be75"
         entry, bar = output.entry, output.entry.patch.geometry
@@ -332,10 +345,13 @@ class ExportDialog(QDialog):
                 f"Scale bar: {length} · Pixel size: {pixel}, {source}")
         if bar.target_px < 1:
             text += " · rounded from below one pixel"
-        existing = output.existing(overlay)
+        existing = output.existing(options)
         if existing:
             text = "Exists, will ask · " + text
-        return text, "#f1be75" if existing or bar.target_px < 1 else "#a2aebb"
+        outdated = not options.record and record_path(output.target).exists()
+        if outdated:
+            text += " · The existing record will no longer match."
+        return text, "#f1be75" if existing or outdated or bar.target_px < 1 else "#a2aebb"
 
     def edit_name(self, row, column):
         if column == 1:
@@ -373,7 +389,7 @@ class ExportDialog(QDialog):
         box = QMessageBox(self)
         box.setWindowTitle("File exists")
         box.setTextFormat(Qt.PlainText)
-        names = output.existing(self.overlay.isChecked())
+        names = output.existing(self.options())
         box.setText("Replace existing files?\n\n" + "\n".join(map(str, names)))
         replace_ = box.addButton("Overwrite", QMessageBox.DestructiveRole)
         skip = box.addButton("Skip", QMessageBox.AcceptRole)
@@ -391,39 +407,41 @@ class ExportDialog(QDialog):
         return reply, every and reply != "cancel"
 
     def accept(self):
-        overlay = self.overlay.isChecked()
+        options = self.options()
         # Freeze both existing and absent paths before asking the first question.
         planned, seen = [], set()
         originals = tuple(e.info.path for e in self.workspace.entries)
         try:
             for output in self.ready():
-                destinations = tuple(Destination.inspect(path) for path in output.paths(overlay))
+                destinations = tuple(Destination.inspect(path) for path in output.paths(options))
                 for item in destinations:
                     key = path_key(item.folder_id[0] / item.path.name)
                     if key in seen or is_original(item.path, originals):
                         raise ValueError(f"Choose a unique destination separate from originals: {item.path}")
                     seen.add(key)
-                planned.append(replace(output, destinations=destinations, edits=output.entry.edits,
-                                       patch=output.entry.patch))
+                edits = output.entry.edits
+                title = self.window_.settings.title(edits.profile) if edits.profile else ""
+                planned.append(replace(output, destinations=destinations, edits=edits,
+                                       patch=output.entry.patch, title=title))
         except (OSError, ValueError) as error:
             QMessageBox.warning(self, "Check export destinations", str(error))
             self.refresh()
             return
-        self.conflicts = [path for output in planned for path in output.existing(overlay)]
-        waiting = sum(bool(o.existing(overlay)) for o in planned)
+        self.conflicts = [path for output in planned for path in output.existing(options)]
+        waiting = sum(bool(o.existing(options)) for o in planned)
         confirmed, reply, every = [], "", False
         for output in planned:
-            if output.existing(overlay):
+            if output.existing(options):
                 if not every:
                     reply, every = self.ask_existing(output, waiting)
                     if reply == "cancel":
                         return
-                self.conflicts = self.conflicts[len(output.existing(overlay)):]
+                self.conflicts = self.conflicts[len(output.existing(options)):]
                 waiting -= 1
                 if reply == "skip":
                     continue
             confirmed.append(output)
-        self.window_.export_options = self.options()
+        self.window_.export_options = options
         if self.folder.currentData():
             self.window_.output_folder = self.folder.currentData()
         super().accept()

@@ -196,6 +196,7 @@ One window covers one or many images. Nothing is written until you confirm it.
   It starts unticked every time. If a full-size PNG exceeds Qt’s image reading
   limit, the export window flags that image before writing. Untick the option
   to export its TIFF alone, or continue with the other ready images.
+- **Also save an export record** is on by default and remembered. See [Export record](#export-record).
 - Export review shows the requested length, width in source pixels and calibration source.
   When rounding changes the physical length, the rendered length appears alongside the
   request in the same unit. An amber warning flags requests below one source pixel.
@@ -207,6 +208,28 @@ MicroFig verifies the TIFF and any requested PNG before publishing either file.
 If publication fails partway through, the report lists files already saved and the failed
 path. Review those paths before retrying. The image stays unexported. Other images
 continue, and stopping keeps finished files. Your folder, format and pattern are remembered.
+
+### Export record
+
+`a_scaled_50um.tif` comes with `a_scaled_50um.microfig.json`. This small text file holds the pixel size and
+where it came from, the profile, the scale bar settings, the typeface that was drawn, and checksums of
+the original and the exported files. It also stores the drawn bar and label as a picture, so the image can be
+rebuilt exactly on a computer with other fonts.
+
+- It contains the file name of the original, but no folders, profile notes, collection or user name.
+  The calibration source is included as you typed it.
+- It is written last. If you replace an image without saving a record, an older record beside it no longer
+  matches. The export window says so and leaves that file alone.
+- MicroFig does not open records yet. To rebuild an image, run
+
+```python
+from pathlib import Path
+from microfig_studio.record import read_record, rebuild
+
+record = read_record(Path("a_scaled_50um.microfig.json").read_bytes())
+image = rebuild(record, Path("a.tif"))  # Refuses any file other than the original
+print(image.pixels.shape, image.pixels.dtype)
+```
 
 ## Calibration evidence
 

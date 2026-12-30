@@ -312,7 +312,7 @@ def _style(data, *, session=False):
 def _export(data):
     options = Options(**data)
     if (not isinstance(options.pattern, str) or options.compression not in COMPRESSION
-            or type(options.same_folder) is not bool or type(options.overlay) is not bool):
+            or any(type(v) is not bool for v in (options.same_folder, options.overlay, options.record))):
         raise ValueError("Invalid export options.")
     return options
 

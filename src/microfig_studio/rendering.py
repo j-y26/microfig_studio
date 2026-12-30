@@ -5,15 +5,15 @@ from decimal import Decimal
 from functools import lru_cache
 from math import ceil, isfinite
 from pathlib import Path
-from typing import Literal
+from typing import Callable, Literal
 
 import numpy as np
 from PySide6.QtGui import (
     QColor, QFont, QFontDatabase, QFontInfo, QFontMetricsF, QGuiApplication, QImage, QImageReader, QPainter, QPainterPath,
 )
 
-from .calibration import BarGeometry, Calibration
-from .image_io import ImageError, validate_tiff, verified_outputs, write_tiff
+from .calibration import BarGeometry, Calibration, Candidate
+from .image_io import ImageError, file_digest, validate_tiff, verified_outputs, write_tiff
 from .models import Image, ImageInfo
 
 RGBA = tuple[int, int, int, int]
@@ -76,6 +76,12 @@ class Annotation:
     x: int
     y: int
     rgba: np.ndarray
+    # What was drawn, for the export record. The font is empty without a label.
+    candidate: Candidate
+    length: float
+    unit: str
+    style: Style
+    font: str
 
     @property
     def region(self) -> tuple[slice, slice]:
@@ -121,7 +127,8 @@ def _color(value: RGBA, channels: int) -> QColor:
 def render(calibration: Calibration, length: float, unit: str = "µm",
            style: Style = PUBLICATION_WHITE) -> Annotation:
     """Rasterize only the annotation. No specimen samples enter this function."""
-    info = calibration.effective.image
+    candidate = calibration.effective
+    info = candidate.image
     bar = calibration.horizontal_bar(length, unit)
     if style.corner not in CORNERS or style.label_side not in SIDES:
         raise ValueError("Choose a valid corner and label position.")
@@ -145,16 +152,17 @@ def render(calibration: Calibration, length: float, unit: str = "µm",
     # sit at the same height. A hidden label reserves no gap or text space.
     path = QPainterPath()
     text_width = text_height = gap = 0
+    family, symbol = "", "µm" if unit in ("um", "μm") else unit
     if style.label:
         if not isinstance(QGuiApplication.instance(), QGuiApplication):
             raise RuntimeError("Create a QGuiApplication before rendering text.")
         size = px(style.font_size, required=True)
         if size > 32767:
             raise ValueError("Font size exceeds the supported rendering range.")
-        font = QFont(font_for(style.font_family))
+        family = font_for(style.font_family)
+        font = QFont(family)
         font.setPixelSize(size)
         font.setBold(style.bold)
-        symbol = "µm" if unit in ("um", "μm") else unit
         path.addText(0, 0, font, f"{format_length(length)} {symbol}")
         bounds = path.boundingRect()
         if bounds.isEmpty():
@@ -191,24 +199,29 @@ def render(calibration: Calibration, length: float, unit: str = "µm",
             painter.setRenderHint(QPainter.Antialiasing)
             painter.fillPath(path, color)
     rgba.flags.writeable = False
-    return Annotation(info, bar, x, y, rgba)
+    return Annotation(info, bar, x, y, rgba, candidate, length, symbol, style, family)
 
 
-def composite(image: Image, annotation: Annotation) -> Image:
+def blend(source: np.ndarray, x: int, y: int, patch: np.ndarray) -> np.ndarray:
     """Blend straight alpha in integer sample space on a fresh native-depth copy."""
-    if image.info != annotation.info:
-        raise ImageError("The calibration belongs to a different image.")
-    pixels = image.pixels.copy()
-    region = pixels[annotation.region]
+    pixels = source.copy()
+    region = pixels[y:y + patch.shape[0], x:x + patch.shape[1]]
     # uint32 covers 65535 * 255. Expanding 8-bit white by 257 gives 65535.
-    rgba = annotation.rgba.astype(np.uint32)
+    rgba = patch.astype(np.uint32)
     color, alpha = rgba[..., :3], rgba[..., 3:]
     if pixels.ndim == 2:
         color, alpha = color[..., 0], alpha[..., 0]
     color *= np.iinfo(pixels.dtype).max // 255
     region[:] = (color * alpha + region * (255 - alpha) + 127) // 255
     pixels.flags.writeable = False
-    return replace(image, pixels=pixels)
+    return pixels
+
+
+def composite(image: Image, annotation: Annotation) -> Image:
+    """Return the image with its annotation. Samples outside the patch stay the same."""
+    if image.info != annotation.info:
+        raise ImageError("The calibration belongs to a different image.")
+    return replace(image, pixels=blend(image.pixels, annotation.x, annotation.y, annotation.rgba))
 
 
 def _samples(canvas: QImage) -> np.ndarray:
@@ -255,9 +268,17 @@ def overlay_path(target: Path) -> Path:
     return target.with_name(target.stem + "_overlay.png")
 
 
+def record_path(target: Path) -> Path:
+    return target.with_name(target.stem + ".microfig.json")
+
+
 def export(image: Image, annotation: Annotation, target: str | Path, *, compression: str = "none",
-           overlay: bool = False, overwrite: bool = False, protected=(), destinations=None) -> tuple[Path, ...]:
-    """Verify all requested files before publishing any of them."""
+           overlay: bool = False, overwrite: bool = False, protected=(), destinations=None,
+           record: Callable[[dict[Path, bytes]], bytes] | None = None) -> tuple[Path, ...]:
+    """Verify all requested files before publishing any of them.
+
+    The record function receives the final paths with their digests. Its bytes are published last.
+    """
     if image.info != annotation.info:
         raise ImageError("The calibration belongs to a different image.")
     target = Path(target).absolute()
@@ -266,9 +287,14 @@ def export(image: Image, annotation: Annotation, target: str | Path, *, compress
     if overlay:
         check_overlay_size(image.info)
         paths += (overlay_path(target),)
+    if record:
+        paths += (record_path(target),)
     with verified_outputs(image.info, paths, protected=protected, overwrite=overwrite,
                           destinations=destinations, digest=image.digest) as staged:
         write_tiff(composite(image, annotation), staged[0], compression)
         if overlay:
             _write_overlay(annotation, staged[1])
+        if record:
+            files = {path: file_digest(Path(temp)) for path, temp in zip(paths, staged[:-1])}
+            Path(staged[-1]).write_bytes(record(files))
     return paths
