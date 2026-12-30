@@ -44,7 +44,8 @@ already open. No edits are written to the source.
 MicroFig runs in one window per computer account. Starting it again brings the open window
 forward and adds any TIFFs you passed. If a dialog is open, they are added once it closes.
 Windows and WSL count separately. If the running copy does not respond, a message says so
-and no second window opens.
+and no second window opens. If MicroFig cannot lock its configuration folder or
+start its local file receiver, it reports the problem and exits to protect open images.
 
 | Control | Action |
 | --- | --- |
@@ -353,11 +354,12 @@ and **Presets…** open the same window.
   nothing. Linked presets come along with their profiles. Confirm the selected profiles
   suit your setup before importing them. They can apply automatically to matching images.
   Importing only presets skips this confirmation.
-  One file can hold up to 1,000 profiles and presets and 5 MB. Damaged files, and files that give
-  the same field twice, are refused without changing your library.
+  Each shared file can contain up to 1,000 profiles and presets combined and 5 MB.
+  Damaged files and duplicate JSON keys are refused without changing your library.
 
-Files from earlier versions still open. Their facilities become collections, archived records
-return to the list, and a profile label is added to the end of the default name. Earlier versions cannot read a library saved by this one.
+MicroFig accepts compatible library format 1 files even when
+a newer release created them. If the format is unsupported, the message identifies
+the file’s format and the format this app can read.
 
 ### Shared profiles
 

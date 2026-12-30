@@ -472,7 +472,7 @@ def nested():
     (lambda raw: raw.replace(b'"x":', b'"x": 9, "x":', 1), "twice"),
     (lambda raw: raw.replace(b'"version": 1', b'"version": 1, "version": 1', 1), "twice"),
     (lambda raw: raw + b" " * 5_000_000, "too large"),
-    (lambda raw: raw.replace(b'"version": 1', b'"version": 99', 1), "needs a newer version of MicroFig Studio"),
+    (lambda raw: raw.replace(b'"version": 1', b'"version": 99', 1), "Unsupported library format 99"),
 ], ids=["nested", "twice", "twice at the top", "size", "newer"])
 def test_unsafe_json(profile, change, message):
     raw = encode(Settings().put(profile), portable=True)
@@ -486,3 +486,13 @@ def test_damaged_library_still_starts(qt, tmp_path):
     library_path(path).write_bytes(nested())
     window = MainWindow(path)
     assert window.settings_error and library_path(path).read_bytes() == nested()
+
+
+def test_session_version_is_independent(profile, tmp_path, monkeypatch):
+    monkeypatch.setattr("microfig_studio.profiles.SETTINGS_VERSION", 7)
+    path = tmp_path / "settings.json"
+    settings = Settings().put(profile)
+    save(path, settings)
+    assert json.loads(path.read_bytes())["version"] == 7
+    assert json.loads(library_path(path).read_bytes())["version"] == 1
+    assert load(path) == (settings, "")

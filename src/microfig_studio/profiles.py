@@ -17,7 +17,9 @@ from .matching import lens, lens_label
 from .naming import Options
 from .rendering import CORNERS, LENGTHS, SIDES, Style, default_margin_y
 
-VERSION = 1
+# File formats evolve independently of the application release. See references/LIBRARY_FORMAT.md locally.
+LIBRARY_VERSION = 1
+SETTINGS_VERSION = 1
 LIMIT = 5_000_000  # Bytes. A collection with thousands of profiles is far smaller.
 IMPORT_RECORDS = 1000  # In one imported file. Comparing many more would freeze the window.
 TEXT_SIZES = 90, 100, 115, 130, 150  # Percent
@@ -83,7 +85,6 @@ class Settings:
     output_folder: str = ""
     last_profile: str = ""
     export: Options = Options()
-    version: int = VERSION
     defaults: int = DEFAULTS
     text_size: int = 100
 
@@ -357,16 +358,23 @@ def _once(pairs):
     return result
 
 
-def decode(raw: bytes) -> Settings:
+def decode(raw: bytes, *, session=False) -> Settings:
     """Validate the entire document before accepting any records."""
+    document = "settings" if session else "library"
+    supported = SETTINGS_VERSION if session else LIBRARY_VERSION
     try:
         if len(raw) > LIMIT:
             raise ValueError("The file is too large.")
         data = json.loads(raw, object_pairs_hook=_once)
-        if type(data["version"]) is not int or data["version"] < VERSION:
-            raise ValueError("Unsupported settings version.")
-        if data["version"] > VERSION:
-            raise ValueError("It needs a newer version of MicroFig Studio.")
+        version = data.pop("version")
+        if type(version) is not int or version < 1:
+            raise ValueError(f"Invalid {document} format number.")
+        if version != supported:
+            raise ValueError(f"Unsupported {document} format {version}. This app supports {document} format {supported}.")
+        # Optional producer information has no bearing on calibration or compatibility.
+        # Keep all unknown record fields strict so we never discard a scientific parameter.
+        if not session and not isinstance(data.pop("app_version", ""), str):
+            raise ValueError("Expected app_version to be text.")
         ids = set()
         for kind in ("profiles", "presets"):
             names = set()
@@ -416,18 +424,19 @@ def decode(raw: bytes) -> Settings:
             raise ValueError("Invalid session preferences.")
         return settings
     except (AttributeError, KeyError, TypeError, OverflowError, RecursionError, ValueError) as exc:
-        raise ValueError(f"Invalid MicroFig settings. {exc}") from exc
+        raise ValueError(f"Invalid MicroFig {document}. {exc}") from exc
 
 
 def encode(settings: Settings, *, portable=False) -> bytes:
-    data = asdict(settings)
     if portable:
-        # No local folder names or session choices in a shared library.
-        for key in ("appearance", "output_folder", "last_profile", "export", "defaults", "text_size"):
-            data.pop(key)
+        # Explicitly select shared records so new session preferences stay private.
+        data = dict(version=LIBRARY_VERSION, profiles=[asdict(p) for p in settings.profiles],
+                    presets=[asdict(p) for p in settings.presets])
+    else:
+        data = dict(version=SETTINGS_VERSION, **asdict(settings))
     raw = json.dumps(data, default=date.isoformat, allow_nan=False, indent=2,
                      ensure_ascii=False).encode()
-    decode(raw)
+    decode(raw, session=not portable)
     return raw
 
 
@@ -448,7 +457,7 @@ def load(path: Path) -> tuple[Settings, str]:
     for file in (path, library_path(path)):
         try:
             if file.exists():
-                data = decode(file.read_bytes())
+                data = decode(file.read_bytes(), session=file == path)
                 if file == path:
                     session = data
                 else:
@@ -460,13 +469,27 @@ def load(path: Path) -> tuple[Settings, str]:
     return replace(session, profiles=merged.profiles, presets=merged.presets), "\n".join(errors)
 
 
+def _check_count(library: Settings):
+    # Only transfers are capped. Many small imports can build a larger local library.
+    if len(library.profiles) + len(library.presets) > IMPORT_RECORDS:
+        raise ValueError(f"Share at most {IMPORT_RECORDS:,} profiles and presets per file. Export smaller groups.")
+
+
+def encode_export(library: Settings) -> bytes:
+    _check_count(library)
+    return encode(library, portable=True)
+
+
+def decode_import(raw: bytes) -> Settings:
+    library = decode(raw)
+    _check_count(library)
+    return library
+
+
 def read_import(path: Path) -> Settings:
     """Read a library from elsewhere without loading an oversized file."""
     with path.open("rb") as stream:
-        library = decode(stream.read(LIMIT + 1))
-    if len(library.profiles) + len(library.presets) > IMPORT_RECORDS:
-        raise ValueError(f"The file holds more than {IMPORT_RECORDS:,} profiles and presets. Import it in parts.")
-    return library
+        return decode_import(stream.read(LIMIT + 1))
 
 
 def library_records(path: Path):
@@ -493,7 +516,7 @@ def save(path: Path, settings: Settings, known=None):
     for file, _ in files:
         if file.exists():
             previous[file] = file.read_bytes()
-            decode(previous[file])
+            decode(previous[file], session=file == path)
     disk = library_records(path)
     guarded = known is not None and disk is not None
     unchanged = guarded and (settings.profiles, settings.presets) == known

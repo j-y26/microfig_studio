@@ -94,11 +94,29 @@ def test_no_answer(first, tmp_path):
     assert time.monotonic() - start < 3
 
 
-def test_unusable_folder_never_blocks_the_start(qt, tmp_path):
+def test_unusable_folder_blocks_start(qt, tmp_path):
     (tmp_path / "file").write_text("")
     one = SingleInstance(tmp_path / "file" / "settings")
-    assert one.acquire()
-    one.close()
+    with pytest.raises(OSError):
+        one.acquire()
+    assert not one.lock.isLocked() and not one.server.isListening()
+
+
+def test_lock_permission_failure_blocks_start(qt, tmp_path, monkeypatch):
+    one = SingleInstance(tmp_path)
+    monkeypatch.setattr(one.lock, "tryLock", lambda timeout: False)
+    monkeypatch.setattr(one.lock, "error", lambda: type(one.lock).PermissionError)
+    with pytest.raises(OSError, match="Cannot lock"):
+        one.acquire()
+    assert not one.server.isListening()
+
+
+def test_server_failure_releases_lock(qt, tmp_path, monkeypatch):
+    one = SingleInstance(tmp_path)
+    monkeypatch.setattr(one.server, "listen", lambda name: False)
+    with pytest.raises(OSError, match="Cannot receive"):
+        one.acquire()
+    assert not one.lock.isLocked()
 
 
 @pytest.mark.parametrize("message", [b"not JSON\n", b'{"a": 1}\n', b"[1]\n", b"\xff\n", b"x" * 1_100_000],

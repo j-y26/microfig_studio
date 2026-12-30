@@ -8,10 +8,10 @@ import re
 from PySide6.QtCore import QCoreApplication, QObject, QUrl, Signal
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkProxyFactory, QNetworkReply, QNetworkRequest
 
-from .profiles import LIMIT, decode
+from .profiles import LIMIT, decode_import
 
 INDEX = "index.json"
-VERSION = 1
+INDEX_VERSION = 1
 TIMEOUT = 15_000  # Milliseconds without any data
 FILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.json")  # Never a path
 
@@ -28,7 +28,7 @@ def parse_index(raw: bytes) -> tuple[Collection, ...]:
     """Validate the whole list before offering any of it."""
     try:
         data = json.loads(raw)
-        if type(data["version"]) is not int or data["version"] != VERSION:
+        if type(data["version"]) is not int or data["version"] != INDEX_VERSION:
             raise ValueError("It needs a newer version of MicroFig Studio.")
         result = []
         for row in data["collections"]:
@@ -62,7 +62,7 @@ def build_index(folder: Path) -> tuple[bytes, list[str]]:
         if len(raw) > LIMIT:
             refuse("the file is too large.")
         try:
-            library = decode(raw)
+            library = decode_import(raw)
             private = json.loads(raw).keys() & {"output_folder", "last_profile", "appearance"}
         except ValueError as exc:
             refuse(str(exc))
@@ -87,7 +87,7 @@ def build_index(folder: Path) -> tuple[bytes, list[str]]:
                 warnings.append(f"{where}: {library.title(item)} cannot recognise images.")
         scopes = sorted({p.instrument for p in library.profiles if p.instrument}, key=str.casefold)
         rows.append(asdict(Collection(name, where, tuple(scopes), len(library.profiles))))
-    text = json.dumps({"version": VERSION, "collections": rows}, indent=2, ensure_ascii=False) + "\n"
+    text = json.dumps({"version": INDEX_VERSION, "collections": rows}, indent=2, ensure_ascii=False) + "\n"
     parse_index(text.encode())
     return text.encode(), warnings
 

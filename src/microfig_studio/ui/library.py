@@ -25,7 +25,7 @@ from ..matching import (
     suggest_lens,
 )
 from ..online import INDEX, Source, parse_index
-from ..profiles import Preset, Settings, decode, encode, library_path, read_import
+from ..profiles import Preset, Settings, decode_import, encode_export, library_path, read_import
 from ..rendering import LENGTHS, format_length
 from .editor import field, number
 from .preset_editor import PresetDialog, current_preset
@@ -866,13 +866,13 @@ class OnlineDialog(QDialog):
             if name == INDEX:
                 self.show_list(parse_index(raw))
             elif name in self.waiting:
-                self.parts[name] = decode(raw)
+                self.parts[name] = decode_import(raw)
                 self.waiting.discard(name)
                 if not self.waiting:
                     self.finish_download()
         except ValueError as error:
             self.source.stop()
-            self.fail(str(error) if name == INDEX else f"{name} is damaged, so nothing was imported.")
+            self.fail(str(error) if name == INDEX else f"{name} could not be imported. {error}")
 
     def fail(self, text):
         self.waiting = set()
@@ -1576,7 +1576,7 @@ class LibraryDialog(QDialog):
             image = self.window.image
             if image and target.parent.resolve().is_relative_to(image.info.path.parent):
                 raise ValueError("Choose a location outside the source image folder.")
-            raw = encode(self.window.settings.selection(records), portable=True)
+            raw = encode_export(self.window.settings.selection(records))
             with target.open("xb") as stream:
                 stream.write(raw)
         except FileExistsError:

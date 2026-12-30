@@ -1,6 +1,8 @@
 """Importing shows every change first, and repeating an import adds nothing."""
 
 from dataclasses import replace
+import json
+from pathlib import Path
 
 import pytest
 from PySide6.QtCore import Qt
@@ -8,7 +10,9 @@ from PySide6.QtWidgets import QFileDialog, QMessageBox
 from test_manager import full, group, record  # noqa: F401
 
 from microfig_studio.calibration import Fingerprint, Spacing
-from microfig_studio.profiles import Preset, Settings, decode, encode, library_path
+from microfig_studio.profiles import (
+    Preset, Settings, decode, decode_import, encode, encode_export, library_path, read_import,
+)
 from microfig_studio.rendering import Style
 from microfig_studio.ui.library import ImportDialog, LibraryDialog
 
@@ -189,7 +193,8 @@ def test_export_the_open_group(full, tmp_path, monkeypatch):  # noqa: F811
 
 
 @pytest.mark.parametrize("raw,message", [
-    (None, "1,000"), (b" " * 5_000_001, "too large"), (b"[" * 100_000 + b"]" * 100_000, "Invalid")], ids=["records", "size", "nested"])
+    (b'{"version":2,"profiles":[],"presets":[]}', "Unsupported library format 2"),
+    (None, "1,000"), (b" " * 5_000_001, "too large"), (b"[" * 100_000 + b"]" * 100_000, "Invalid")], ids=["future", "records", "size", "nested"])
 def test_import_refuses_politely(window, tmp_path, monkeypatch, raw, message):
     if raw is None:
         raw = encode(Settings(presets=tuple(Preset(f"P{i}", Style()) for i in range(1001))), portable=True)
@@ -204,3 +209,35 @@ def test_import_refuses_politely(window, tmp_path, monkeypatch, raw, message):
     dialog.import_file()
     assert len(warnings) == 1 and message in warnings[0]
     assert window.settings == before and not library_path(window.settings_path).exists()
+
+
+def test_app_release_does_not_gate_import(shared, tmp_path):
+    data = json.loads(encode_export(shared))
+    assert set(data) == {"version", "profiles", "presets"} and data["version"] == 1
+    path = tmp_path / "newer.json"
+    path.write_text(json.dumps(data | {"app_version": "99.0.0"}))
+    assert read_import(path) == shared
+    # A producer label cannot make an unfamiliar calibration field safe to ignore.
+    data["profiles"][0]["spacing"]["unknown_unit"] = "nm"
+    with pytest.raises(ValueError):
+        decode_import(json.dumps(data).encode())
+
+
+def test_transfer_limit_counts_linked_presets(shared, monkeypatch):
+    monkeypatch.setattr("microfig_studio.profiles.IMPORT_RECORDS", 3)
+    assert decode_import(encode_export(shared.selection(shared.profiles[:2]))).presets == shared.presets
+    # Storage remains independent of the per-file sharing limit.
+    raw = encode(shared, portable=True)
+    assert decode(raw) == shared
+    with pytest.raises(ValueError, match="at most 3"):
+        decode_import(raw)
+    with pytest.raises(ValueError, match="at most 3"):
+        encode_export(shared)
+
+
+def test_documented_library_matches_writer():
+    reference = Path(__file__).resolve().parents[1] / "references" / "LIBRARY_FORMAT.md"
+    if not reference.is_file():
+        pytest.skip("The local library reference is outside version control.")
+    example = reference.read_text(encoding="utf-8").split("```json", 1)[1].split("```", 1)[0].encode()
+    assert json.loads(encode_export(decode_import(example))) == json.loads(example)

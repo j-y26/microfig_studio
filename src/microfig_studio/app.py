@@ -1,4 +1,4 @@
-"""Launch the desktop viewer with an optional TIFF paths."""
+"""Launch the desktop viewer with optional TIFF paths."""
 
 import os
 import sys
@@ -27,8 +27,14 @@ def main(folder=None):
     # Qt removes its own options, which come first, but on Windows it damages names such as "Δ.tif".
     files = sys.argv[len(sys.argv) - len(app.arguments()) + 1:]
     instance, end = SingleInstance(folder), time.monotonic() + 5
-    # The other copy may still be starting, or just closing. Keep trying until one of both succeeds.
-    while not instance.acquire():
+    # The first copy may still be starting or closing. Retry only while its lock is held.
+    while True:
+        try:
+            if instance.acquire():
+                break
+        except OSError as error:
+            QMessageBox.warning(None, "MicroFig Studio", f"Cannot start MicroFig safely.\n{error}")
+            return 1
         left = end - time.monotonic()
         if left <= 0:
             QMessageBox.warning(None, "MicroFig Studio", "MicroFig is already running but does not respond.")
@@ -36,14 +42,15 @@ def main(folder=None):
         if instance.send(files, round(left * 1000)):
             return 0
         time.sleep(0.05)
-    window = MainWindow(folder / "settings.json")
-    instance.opened.connect(window.arrive)
-    window.show()
-    if files:
-        window.workspace.open(files)
-    result = app.exec()
-    instance.close()
-    return result
+    try:
+        window = MainWindow(folder / "settings.json")
+        instance.opened.connect(window.arrive)
+        window.show()
+        if files:
+            window.workspace.open(files)
+        return app.exec()
+    finally:
+        instance.close()
 
 
 if __name__ == "__main__":

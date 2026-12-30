@@ -506,3 +506,17 @@ def test_closing_through_export(window, ready, tmp_path, monkeypatch):
     reply(monkeypatch, ("skip", False), ("overwrite", False))
     assert not window.close_all() and len(ready.entries) == 3
     assert window.close_all() and not ready.entries
+
+
+def test_forwarded_source_is_protected(ready, window, tmp_path):
+    # A second launch adds a TIFF beside the active image. Exporting the first
+    # image under the incoming name must be blocked before any overwrite prompt.
+    source = tmp_path / "one" / "incoming.tif"
+    tif.imwrite(source, np.zeros((64, 64), "u1"), metadata=None)
+    window.arrive([str(source)])
+    assert len(ready.entries) == 4
+    ready.select(ready.entries[0])
+    dialog = ExportDialog(ready)
+    dialog.name.setText("incoming")
+    dialog.name.textEdited.emit("incoming")
+    assert not dialog.go.isEnabled() and "original" in dialog.note.text()

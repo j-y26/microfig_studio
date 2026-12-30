@@ -28,15 +28,17 @@ class SingleInstance(QObject):
         self.server.newConnection.connect(self.welcome)
 
     def acquire(self) -> bool:
-        """Become the only copy. An unusable settings folder must not prevent the start."""
-        try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-        except OSError:
-            return True
+        """Return False only when another launch owns the lock and can receive paths."""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
         if not self.lock.tryLock(0):
-            return self.lock.error() != QLockFile.LockFailedError
+            if self.lock.error() == QLockFile.LockFailedError:
+                return False
+            # An unlocked window would have an incomplete list of protected sources.
+            raise OSError(f"Cannot lock {self.path}. Check the folder permissions.")
         QLocalServer.removeServer(self.name)  # Left behind by a crash
-        self.server.listen(self.name)
+        if not self.server.listen(self.name):
+            self.lock.unlock()
+            raise OSError(f"Cannot receive files from other launches. {self.server.errorString()}")
         return True
 
     def send(self, paths, timeout_ms: int = 5000) -> bool:

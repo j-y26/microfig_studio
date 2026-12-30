@@ -205,7 +205,7 @@ def test_failures_explain_and_can_be_retried(window, qt, published, monkeypatch)
     tick(dialog, "north.json", "south.json")
     dialog.go.click()
     wait(qt, lambda: "Downloading" not in dialog.note.text())
-    assert "south.json is damaged" in dialog.note.text()
+    assert "south.json could not be imported" in dialog.note.text()
     assert dialog.library is None and dialog.result() != QDialog.Accepted
 
 
