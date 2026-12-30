@@ -69,9 +69,9 @@ def decoded_size(info: ImageInfo) -> int:
     return info.width * info.height * info.channels * info.bits_per_sample // 8
 
 
-def check_memory(info: ImageInfo) -> None:
-    """Reading an image and drawing its preview took up to three times its size when measured."""
-    needed, free = 3 * decoded_size(info), free_memory()
+def check_memory(pixel_bytes: int) -> None:
+    """Estimate space for decoded pixels, working buffers and the viewer preview."""
+    needed, free = 3 * pixel_bytes, free_memory()
     if free is not None and needed > free:
         raise LowMemory(f"Needs about {size_text(needed)} of memory, but only {size_text(free)} is free. "
                         "Close other programs and try again.")
@@ -327,6 +327,12 @@ def _read(path: Path, *, decode: bool) -> ImageInfo | Image:
             # Hash the same open handle on both sides of decoding. Reopening by
             # name here could associate a replacement file with the old pixels.
             if decode:
+                # Reject oversized images before streaming the entire file. Reopen
+                # the directory after hashing so no unverified metadata is reused.
+                with tif.TiffFile(stream, _multifile=False) as probe:
+                    if probe.pages:
+                        check_memory(probe.pages[0].nbytes)
+                stream.seek(0)
                 digest = hashlib.file_digest(stream, "sha256").digest()
                 stream.seek(0)
             tiff = stack.enter_context(tif.TiffFile(stream, _multifile=False))
@@ -335,7 +341,7 @@ def _read(path: Path, *, decode: bool) -> ImageInfo | Image:
                 return info
             if info.unsupported_reason:
                 raise ImageError(info.unsupported_reason)
-            check_memory(info)
+            check_memory(decoded_size(info))
             page = tiff.pages[0]
             pixels = _decode(page)
             image = Image(info, pixels, page.tags.valueof(34675), digest)

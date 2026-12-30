@@ -124,6 +124,16 @@ def test_unknown_tag_keeps_good_rows(window, series, monkeypatch):
     assert "63099" in warnings[0]
 
 
+def test_switch_without_cache_reuses_thumbnail(window, series, monkeypatch):
+    from microfig_studio.ui import workspace
+
+    w = window.workspace
+    assert w.open(series)
+    w.recent.images.clear()
+    monkeypatch.setattr(workspace, "thumbnail", lambda *_: pytest.fail("Rebuilt an existing icon"))
+    assert w.select(w.entries[1])
+
+
 def test_batch_releases_thumbnails_before_display(window, series, monkeypatch):
     from microfig_studio.ui import workspace
 

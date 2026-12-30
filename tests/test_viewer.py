@@ -37,6 +37,33 @@ def test_open_preview(window, paths, gradient, rgb, monkeypatch, qt):
     np.testing.assert_array_equal(window.image.pixels, arr, strict=True)
 
 
+@pytest.mark.parametrize("rgb", [False, True])
+@pytest.mark.parametrize("dtype", ["uint8", "uint16"])
+def test_thumbnail_limits_qt_input(paths, monkeypatch, rgb, dtype):
+    from microfig_studio.image_io import load_image
+    from microfig_studio.ui import viewer
+
+    source, _ = paths
+    pixels = np.zeros((513, 1025, 3) if rgb else (513, 1025), dtype)
+    pixels[:] = [255, 128, 0] if rgb else 128
+    if pixels.itemsize == 2:
+        pixels *= 257
+    tif.imwrite(source, pixels)
+    image = load_image(source)
+    display = viewer._display_image
+
+    def bounded(samples, limits):
+        assert max(samples.shape[:2]) <= 320
+        return display(samples, limits)
+
+    monkeypatch.setattr(viewer, "_display_image", bounded)
+    icon = viewer.thumbnail(image)
+    assert (icon.width(), icon.height()) == (80, 40)
+    expected = (255, 128, 0) if rgb else (128, 128, 128)
+    assert icon.pixelColor(79, 39).getRgb()[:3] == expected
+    np.testing.assert_array_equal(image.pixels, pixels)
+
+
 def test_range_is_preview_only(window, paths, monkeypatch):
     source, _ = paths
     samples = np.arange(4096, dtype="uint16").reshape(64, 64)

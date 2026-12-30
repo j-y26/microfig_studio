@@ -36,8 +36,38 @@ def intensity_limits(image: Image) -> tuple[int, int]:
 
 def preview(image: Image, limits: tuple[int, int] = (0, 65535)) -> QImage:
     """Make a Qt-owned preview. Never stretch channels independently."""
+    return _display_image(image.pixels, limits)
+
+
+def thumbnail(image: Image) -> QImage:
+    """Average large images in strips so Qt never scales a full-size scan."""
     pixels = image.pixels
-    if image.info.bits_per_sample == 16:
+    h, w = pixels.shape[:2]
+    # Keep up to four samples per icon pixel for Qt's final smooth resize.
+    scale = max(h, w) / 320
+    if scale > 1:
+        rows, cols = max(1, round(h / scale)), max(1, round(w / scale))
+        ys = np.linspace(0, h, rows + 1, dtype=int)
+        xs = np.linspace(0, w, cols + 1, dtype=int)
+        small = np.empty((rows, cols, *pixels.shape[2:]), dtype=pixels.dtype)
+        widths = np.diff(xs)
+        if pixels.ndim == 3:
+            widths = widths[:, None]  # Average each RGB channel independently.
+        # Include every pixel, including partial edge blocks and faint structures.
+        for i in range(rows):
+            line = pixels[ys[i]:ys[i + 1]].mean(axis=0)
+            small[i] = np.rint(np.add.reduceat(line, xs[:-1], axis=0) / widths)
+        pixels = small
+    # Determine the camera range from the original, before averaging bright spots.
+    high = 2 ** data_depth(image) - 1 if pixels.dtype == np.uint16 else 255
+    thumb = _display_image(pixels, (0, high)).scaled(80, 80, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    if thumb.isNull():
+        raise MemoryError("Insufficient memory for the thumbnail.")
+    return thumb
+
+
+def _display_image(pixels: np.ndarray, limits: tuple[int, int]) -> QImage:
+    if pixels.dtype == np.uint16:
         low, high = limits
         if not 0 <= low < high <= 65535:
             raise ValueError("Display minimum must be below the maximum.")
@@ -46,7 +76,7 @@ def preview(image: Image, limits: tuple[int, int] = (0, 65535)) -> QImage:
         lut = np.clip(np.rint((lut - low) * 255 / (high - low)), 0, 255).astype("uint8")
         pixels = lut[pixels]
     fmt = QImage.Format_Grayscale8 if pixels.ndim == 2 else QImage.Format_RGB888
-    result = QImage(pixels.data, image.info.width, image.info.height, pixels.strides[0], fmt).copy()
+    result = QImage(pixels.data, pixels.shape[1], pixels.shape[0], pixels.strides[0], fmt).copy()
     if result.isNull():
         raise MemoryError("Could not allocate the image preview.")
     return result

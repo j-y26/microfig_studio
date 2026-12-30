@@ -650,8 +650,10 @@ def test_too_large_for_memory(paths, monkeypatch):
     decoded, decode = [], image_io._decode
     monkeypatch.setattr(image_io, "_decode", lambda page: decoded.append(1) or decode(page))
     monkeypatch.setattr(image_io, "free_memory", lambda: 17_999_999)
-    with pytest.raises(image_io.LowMemory, match="^Needs about 18 MB of memory, but only 18 MB is free"):
-        load_image(source)
+    with monkeypatch.context() as guard:
+        guard.setattr(image_io.hashlib, "file_digest", lambda *_: pytest.fail("Hashed oversized TIFF"))
+        with pytest.raises(image_io.LowMemory, match="^Needs about 18 MB of memory, but only 18 MB is free"):
+            load_image(source)
     assert not decoded
     # The header alone needs next to nothing.
     monkeypatch.setattr(image_io, "free_memory", lambda: 0)

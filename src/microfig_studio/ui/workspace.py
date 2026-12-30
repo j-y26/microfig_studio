@@ -23,7 +23,7 @@ from .editor import CalibrationEditor, ScaleBarEditor
 from .export import ExportDialog, report_dialog
 from .jobs import Job, run_job
 from .theme import fix, px
-from .viewer import data_depth, preview
+from .viewer import thumbnail
 
 
 CHANGED = "The file changed on disk. Open it again to use the new version."
@@ -312,7 +312,7 @@ class Workspace(QWidget):
         return bool(a and b and a.y is not None and b.y is not None and close(a, b))
 
     def read(self, path):
-        """Runs beside the window, so it must not touch widgets. Returns the facts for a row, and the image."""
+        """Runs beside the window, so it must not touch widgets. Return the verified file version and pixels."""
         if path.suffix.lower() not in (".tif", ".tiff"):
             raise ValueError("Choose a .tif or .tiff image.")
         version = stamp(path)
@@ -327,11 +327,7 @@ class Workspace(QWidget):
             image = load_image(path)
         if stamp(path) != version:
             raise ValueError(CHANGED)
-        thumb = preview(image, (0, 2 ** data_depth(image) - 1)).scaled(80, 80, Qt.KeepAspectRatio,
-                                                                      Qt.SmoothTransformation)
-        if thumb.isNull():
-            raise MemoryError("Insufficient memory for the thumbnail.")
-        return (image.info, version, image.digest, thumb), image
+        return version, image
 
     def fetch(self, entry):
         """The image from memory, or from its file. None if the user cancelled."""
@@ -374,7 +370,9 @@ class Workspace(QWidget):
         defaults = Edits(editor.style_settings(), unit=editor.unit, pixel_unit=panel.units.currentText())
 
         def read(path):
-            result, image = self.read(path)
+            version, image = self.read(path)
+            # Switching back to an evicted image reuses its existing icon.
+            result = image.info, version, image.digest, thumbnail(image)
             # The first one goes on screen. Keep the others only while there is room.
             self.recent.put(path, image, release=not any(value for _, value, _ in job.results))
             return result
