@@ -1,4 +1,4 @@
-"""Every open image and its unexported edits. Retain settings and small patches, never a stack of images."""
+"""Every open image and its unexported edits. Retain settings, small patches and as many images as memory allows."""
 
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -6,12 +6,13 @@ from pathlib import Path
 from PySide6.QtCore import QItemSelectionModel, QSignalBlocker, QSize, Qt
 from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (
-    QAbstractItemView, QHeaderView, QLabel, QMenu, QMessageBox, QProgressDialog, QPushButton, QTreeWidget,
+    QAbstractItemView, QHeaderView, QLabel, QMenu, QMessageBox, QPushButton, QTreeWidget,
     QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from ..calibration import Calibration, CalibrationProfile, Candidate, Spacing
-from ..image_io import file_digest, load_image
+from .. import image_io
+from ..image_io import LowMemory, file_digest, load_image
 from ..matching import close, contradictions, differences, find, offers
 from ..models import ImageInfo
 from ..profiles import Preset
@@ -20,8 +21,12 @@ from ..shots import copy_size, follow, group, links, member_name, shot_name
 from .apply import ApplyDialog, mismatch
 from .editor import CalibrationEditor, ScaleBarEditor
 from .export import ExportDialog, report_dialog
+from .jobs import Job, run_job
 from .theme import fix, px
 from .viewer import data_depth, preview
+
+
+CHANGED = "The file changed on disk. Open it again to use the new version."
 
 
 def stamp(path):
@@ -141,7 +146,36 @@ class Entry:
 
     def check(self, image=None):
         if stamp(self.info.path) != self.version or (image is not None and image.digest != self.digest):
-            raise ValueError("The file changed on disk. Open it again to use the new version.")
+            raise ValueError(CHANGED)
+
+
+class Recent:
+    """Decoded images kept for quick switching, as far as free memory allows. The last one viewed is on screen."""
+
+    def __init__(self):
+        self.images = {}  # By path, viewed longest ago first
+
+    def get(self, path):
+        return self.images.get(path)
+
+    def put(self, path, image, *, release=True):
+        """Without release, add the image only if there is room."""
+        self.images.pop(path, None)
+        if release or self.size() + image.pixels.nbytes <= image_io.keep_limit(self.size()):
+            self.images[path] = image
+        if release:
+            self.trim()
+
+    def size(self):
+        return sum(image.pixels.nbytes for image in self.images.values())
+
+    def trim(self, need=0):
+        """Release the oldest images until the rest fits and the needed bytes are free. Keep the last one."""
+        while len(self.images) > 1:
+            free = image_io.free_memory()
+            if self.size() <= image_io.keep_limit(self.size()) and (free is None or need <= free):
+                break
+            del self.images[next(iter(self.images))]
 
 
 class ImageList(QTreeWidget):
@@ -169,6 +203,7 @@ class Workspace(QWidget):
         self.owner = window
         self.entries = []
         self.current = None
+        self.recent = Recent()
         self.busy = False
         self.linked = {}  # What each member of the current shot shares with the current image
         fix(self, 280)
@@ -276,16 +311,59 @@ class Workspace(QWidget):
         a, b = source.info.acquisition.spacing, entry.info.acquisition.spacing
         return bool(a and b and a.y is not None and b.y is not None and close(a, b))
 
+    def read(self, path):
+        """Runs beside the window, so it must not touch widgets. Returns the facts for a row, and the image."""
+        if path.suffix.lower() not in (".tif", ".tiff"):
+            raise ValueError("Choose a .tif or .tiff image.")
+        version = stamp(path)
+        try:
+            image = load_image(path)
+        except (LowMemory, MemoryError):
+            if not self.recent.images:
+                raise
+            image = None
+        if image is None:
+            self.recent.images.clear()
+            image = load_image(path)
+        if stamp(path) != version:
+            raise ValueError(CHANGED)
+        thumb = preview(image, (0, 2 ** data_depth(image) - 1)).scaled(80, 80, Qt.KeepAspectRatio,
+                                                                      Qt.SmoothTransformation)
+        if thumb.isNull():
+            raise MemoryError("Insufficient memory for the thumbnail.")
+        return (image.info, version, image.digest, thumb), image
+
+    def fetch(self, entry):
+        """The image from memory, or from its file. None if the user cancelled."""
+        path = entry.info.path
+        entry.check()
+        image = self.recent.get(path)
+        if image is None:
+            job = Job([path], lambda p: self.read(p)[1], lambda p: p.name)
+            if not run_job(self.owner, job, "Reading"):
+                return None
+            _, image, error = job.results[0]
+            if error:
+                raise error
+            entry.check(image)
+        self.recent.put(path, image)
+        return image
+
     def open(self, paths):
         """Add images. An open file is selected instead, and read again only if it changed on disk."""
+        if self.owner.job is not None:
+            return False
         paths = list(dict.fromkeys(Path(p).resolve() for p in paths))
         opened = {e.info.path: e for e in self.entries}
-        try:
-            stale = [opened[p] for p in paths if p in opened and
-                     (stamp(p) != opened[p].version or file_digest(p) != opened[p].digest)]
-        except OSError as error:
-            QMessageBox.warning(self.owner, "Cannot open TIFF", str(error))
+        check = Job([p for p in paths if p in opened], lambda p: stamp(p) != opened[p].version
+                    or file_digest(p) != opened[p].digest, lambda p: p.name)
+        if check.items and not run_job(self.owner, check, "Checking"):
             return False
+        errors = [str(error) for *_, error in check.results if error]
+        if errors:
+            QMessageBox.warning(self.owner, "Cannot open TIFF", "\n".join(errors))
+            return False
+        stale = [opened[p] for p, changed, _ in check.results if changed]
         if stale and not self.close_entries(stale):
             return False
         new = [p for p in paths if p not in opened or opened[p] in stale]
@@ -294,39 +372,27 @@ class Workspace(QWidget):
             return self.select(opened[paths[-1]])
         editor, panel = self.owner.editor, self.owner.calibration
         defaults = Edits(editor.style_settings(), unit=editor.unit, pixel_unit=panel.units.currentText())
-        loaded, errors, image = [], [], None
-        progress = QProgressDialog("Reading TIFFs…", "Cancel", 0, len(new), self.owner)
-        progress.setWindowModality(Qt.WindowModal)
-        progress.setAttribute(Qt.WA_DeleteOnClose)
-        progress.setMinimumDuration(300)
-        for index, path in enumerate(new):
-            progress.setValue(index)
-            if progress.wasCanceled():
-                progress.close()
-                return False
-            try:
-                if path.suffix.lower() not in (".tif", ".tiff"):
-                    raise ValueError("Choose a .tif or .tiff image.")
-                version = stamp(path)
-                image = load_image(path)
-                entry = Entry(image.info, version, defaults, image.digest)
-                entry.check()
-                limits = (0, 2 ** data_depth(image) - 1)
-                thumb = preview(image, limits).scaled(80, 80, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-                if thumb.isNull():
-                    raise MemoryError("Insufficient memory for the thumbnail.")
-                pixmap = QPixmap.fromImage(thumb)
-                if pixmap.isNull():
-                    raise MemoryError("Insufficient memory for the thumbnail.")
-                entry.icon = QIcon(pixmap)
-                loaded.append(entry)
-            except (ValueError, OSError, MemoryError) as exc:
-                errors.append(f"{path.name} — {str(exc) or 'Insufficient memory.'}")
-            finally:
-                # Only a single-file open reuses this decode for the viewer.
-                if len(new) > 1 or not loaded:
-                    image = None
-        progress.close()
+
+        def read(path):
+            result, image = self.read(path)
+            # The first one goes on screen. Keep the others only while there is room.
+            self.recent.put(path, image, release=not any(value for _, value, _ in job.results))
+            return result
+
+        job = Job(new, read, lambda p: p.name)
+        if not run_job(self.owner, job, "Reading"):
+            for path in new:
+                self.recent.images.pop(path, None)
+            return False
+        loaded, errors = [], []
+        for path, result, error in job.results:
+            pixmap = QPixmap.fromImage(result[3]) if result else None
+            if result and not pixmap.isNull():
+                info, version, digest, _ = result
+                loaded.append(Entry(info, version, defaults, digest, icon=QIcon(pixmap)))
+            else:
+                self.recent.images.pop(path, None)
+                errors.append(f"{path.name} — {str(error or '') or 'Insufficient memory.'}")
         if len(errors) > 5:
             report_dialog(self.owner, "Could not open some images", "Unreadable files", errors)
         elif errors:
@@ -342,8 +408,7 @@ class Workspace(QWidget):
                     entry.shot = entry.shot or shot
         self.match_open(opening=loaded)
         self.arrange()
-        # A single new image is already decoded. Never hold more than one.
-        done = self.select(loaded[0], image)
+        done = self.select(loaded[0])
         self.owner.viewer.setFocus()
         return done
 
@@ -649,9 +714,9 @@ class Workspace(QWidget):
                     self.activate(entry)
                 return
 
-    def select(self, entry, image=None):
+    def select(self, entry):
         """Make one image current and the only one selected."""
-        if not self.activate(entry, image):
+        if not self.activate(entry):
             return False
         if entry.shot:
             entry.shot.row.setExpanded(True)
@@ -660,13 +725,13 @@ class Workspace(QWidget):
         self.select_shots()
         return True
 
-    def activate(self, entry, image=None):
+    def activate(self, entry):
         if entry is self.current:
             return True
         self.capture()
         self.busy = True
         try:
-            shown = self.owner.show_path(entry.info.path, entry, image)
+            shown = self.owner.show_path(entry)
         finally:
             self.busy = False
         if shown:
@@ -707,7 +772,7 @@ class Workspace(QWidget):
     def may_close(self, entries):
         """Ask once about every image with unexported changes."""
         if self.owner.job is not None:
-            QMessageBox.information(self.owner, "Export in progress", "Wait for export to finish before closing.")
+            QMessageBox.information(self.owner, "Still working", "Wait for the current files to finish before closing.")
             return False
         self.capture()
         changed = [e for e in entries if e.changed]
@@ -732,6 +797,8 @@ class Workspace(QWidget):
             following += [e for e in reversed(self.entries[:position]) if e in kept]
             self.current = None
         self.entries[:] = kept
+        for entry in entries:
+            self.recent.images.pop(entry.info.path, None)
         self.arrange()
         if self.current is None and not any(self.select(e) for e in following):
             with QSignalBlocker(self.rows):

@@ -122,6 +122,11 @@ before any matching profile is applied.
 The list on the left holds every open image. Use the top button on the left
 toolbar to hide or show it.
 
+- Files are read one at a time. A progress window appears if this takes a moment, for example from a network drive.
+  **Cancel** finishes the current file and then adds none of the batch.
+- Opened images stay in memory for quick switching, up to a quarter of the available memory. Beyond that, the
+  image you viewed longest ago is read again when you return to it. Export always reads the original.
+- MicroFig refuses an image that needs more memory than is free, before reading it. On macOS it cannot check this.
 - **Click** an image to work on it. Each image keeps its own pixel size, bar and look, so
   you can switch at any time. Opening a file that is already open selects it. If the file
   changed on disk, it is read again.

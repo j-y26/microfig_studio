@@ -12,7 +12,6 @@ from PySide6.QtWidgets import (
 )
 
 from ..calibration import convert_length
-from ..image_io import load_image
 from ..matching import Matches, find, offers
 from ..profiles import TEXT_SIZES, library_records, load, save
 from ..rendering import format_length
@@ -608,13 +607,12 @@ class MainWindow(QMainWindow):
     def open_path(self, path):
         return self.workspace.open([path])
 
-    def show_path(self, path, entry, image=None):
+    def show_path(self, entry):
         # Finish decoding before replacing the current image or its controls.
         try:
-            entry.check()
+            image = self.workspace.fetch(entry)
             if image is None:
-                image = load_image(path)
-                entry.check(image)
+                return False
             # Show 16-bit files at the camera's bit depth, so 12- or 14-bit data
             # is visible and images from one camera share a range. A kept
             # range overrides this to compare a series with custom limits.

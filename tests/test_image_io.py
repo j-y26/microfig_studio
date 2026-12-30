@@ -1,12 +1,14 @@
 """Read exports independently with tifffile and compare against known samples."""
 
 from hashlib import sha256
+import sys
 
 import imagecodecs
 import numpy as np
 import pytest
 import tifffile as tif
 
+from microfig_studio import image_io
 from microfig_studio.image_io import ImageError, inspect_image, load_image, save_tiff
 
 
@@ -638,3 +640,40 @@ def test_symlink_to_unrelated_file_is_refused(paths):
     with pytest.raises(ImageError, match="linked"):
         save_tiff(load_image(source), output, overwrite=True)
     assert output.is_symlink() and other.read_bytes() == b"unrelated"
+
+
+# Free memory
+
+def test_too_large_for_memory(paths, monkeypatch):
+    source, _ = paths
+    tif.imwrite(source, np.zeros((1000, 1000, 3), "u2"), photometric="rgb")
+    decoded, decode = [], image_io._decode
+    monkeypatch.setattr(image_io, "_decode", lambda page: decoded.append(1) or decode(page))
+    monkeypatch.setattr(image_io, "free_memory", lambda: 17_999_999)
+    with pytest.raises(image_io.LowMemory, match="^Needs about 18 MB of memory, but only 18 MB is free"):
+        load_image(source)
+    assert not decoded
+    # The header alone needs next to nothing.
+    monkeypatch.setattr(image_io, "free_memory", lambda: 0)
+    assert image_io.inspect_image(source).width == 1000
+    for enough in (18_000_000, None):  # None means unknown, as on macOS
+        monkeypatch.setattr(image_io, "free_memory", lambda: enough)
+        assert load_image(source).pixels.shape == (1000, 1000, 3)
+
+
+def test_free_memory():
+    free = image_io.free_memory()
+    if sys.platform in ("linux", "win32"):
+        assert 50e6 < free < 100e12
+    else:
+        assert free is None
+
+
+@pytest.mark.parametrize("free, kept, limit", [(8, 0, 2), (6, 2, 2), (0, 4, 1), (None, 5, 1)])
+def test_limit_follows_free_memory(monkeypatch, free, kept, limit):
+    monkeypatch.setattr(image_io, "free_memory", lambda: None if free is None else free * 10**9)
+    assert image_io.keep_limit(kept * 10**9) == limit * 10**9
+
+
+def test_memory_sizes_are_readable():
+    assert [image_io.size_text(n) for n in (18e6, 999e6, 2.42e9)] == ["18 MB", "999 MB", "2.4 GB"]

@@ -8,16 +8,17 @@ from PySide6.QtCore import QSignalBlocker, Qt, QThread, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHeaderView,
-    QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QProgressDialog, QPushButton, QTreeWidget, QTreeWidgetItem,
+    QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QTreeWidget, QTreeWidgetItem,
     QVBoxLayout,
 )
 
 from ..calibration import convert_length
-from ..image_io import Destination, is_original, load_image, path_key
+from ..image_io import Destination, decoded_size, is_original, load_image, path_key
 from ..matching import fingerprint, lens
 from ..naming import TOKENS, Options, clean, output_name, unique
 from ..record import encode_record
 from ..rendering import check_overlay_size, export, format_length, overlay_path, record_path
+from .jobs import run_job
 from .theme import px
 
 FORMATS = [("Uncompressed", "none"), ("LZW", "lzw"), ("ZIP", "zip")]
@@ -450,27 +451,9 @@ class ExportDialog(QDialog):
     def write(self, planned, skipped, originals):
         window = self.window_
         job = ExportJob(planned, self.options(), originals)
-        window.job = job
-        job.start()
-        # Most exports finish at once and need no progress window.
-        if not job.wait(300):
-            progress = QProgressDialog("Exporting…", "Stop after this file", 0, len(planned), window)
-            progress.setWindowModality(Qt.WindowModal)
-            progress.setMinimumDuration(0)
-
-            def show_progress(index, name):
-                progress.setLabelText(f"{index+1} / {len(planned)}   {name}")
-                progress.setValue(index)
-
-            job.progress.connect(show_progress)
-            progress.canceled.connect(job.requestInterruption)
-            job.finished.connect(progress.accept)
-            if job.isRunning():
-                progress.exec()
-                job.requestInterruption()
-            job.wait()
-            progress.deleteLater()
-        window.job = None
+        # Export reads each original again. Verifying the copy needs several times the image's size.
+        self.workspace.recent.trim(6 * max((decoded_size(o.entry.info) for o in planned), default=0))
+        run_job(window, job, "Exporting", "Stop")
         saved, failed = [], []
         for output in planned:
             entry = output.entry

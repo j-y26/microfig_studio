@@ -1,11 +1,16 @@
 """The image list uses only temporary synthetic sources and isolated settings."""
 
+import threading
+import time
+import weakref
+
 import numpy as np
 import pytest
 import tifffile as tif
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QMessageBox
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import QApplication, QMessageBox, QProgressDialog
 
+from microfig_studio import image_io
 from microfig_studio.calibration import Spacing
 from microfig_studio.ui.apply import ApplyDialog
 from microfig_studio.ui.workspace import Workspace
@@ -120,7 +125,6 @@ def test_unknown_tag_keeps_good_rows(window, series, monkeypatch):
 
 
 def test_batch_releases_thumbnails_before_display(window, series, monkeypatch):
-    import weakref
     from microfig_studio.ui import workspace
 
     observed, warnings = [], []
@@ -134,9 +138,10 @@ def test_batch_releases_thumbnails_before_display(window, series, monkeypatch):
         return image
 
     def display(*args):
-        assert all(ref() is None for ref in observed)
+        assert all(ref() is None for ref in observed)  # Running out of memory released the first one too
         return show(*args)
 
+    monkeypatch.setattr(image_io, "keep_limit", lambda kept: 0)
     monkeypatch.setattr(workspace, "load_image", load)
     monkeypatch.setattr(window, "show_path", display)
     monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args[-1]))
@@ -398,3 +403,229 @@ def test_close_button_shortcuts_and_reply_buttons(window, series, qt, monkeypatc
         click(name)
         assert w.ask_unexported([entry]) == reply and seen[-1][0]
     entry.saved = entry.edits  # Let the fixture close without a prompt
+
+
+# Reading beside the window, and keeping images for switching
+
+@pytest.fixture
+def reads(monkeypatch):
+    """Record every read. Set a pause to make reading slow, as from a network drive."""
+    from microfig_studio.ui import workspace
+
+    class Reads(list):
+        pause = 0
+        pixels = []
+
+    log, load, digest = Reads(), workspace.load_image, workspace.file_digest
+    log.pixels = []
+
+    def slow(path):
+        assert threading.current_thread() is not threading.main_thread()
+        log.append(path)
+        time.sleep(log.pause)
+        image = load(path)
+        log.pixels.append(weakref.ref(image.pixels))
+        return image
+
+    def check(path):
+        assert threading.current_thread() is not threading.main_thread()
+        return digest(path)
+
+    monkeypatch.setattr(workspace, "load_image", slow)
+    monkeypatch.setattr(workspace, "file_digest", check)
+    return log
+
+
+def progress():
+    return next((w for w in QApplication.topLevelWidgets() if isinstance(w, QProgressDialog) and w.isVisible()), None)
+
+
+def when_shown(action):
+    """Act as soon as the progress window is visible."""
+    def look():
+        action() if progress() else QTimer.singleShot(10, look)
+    QTimer.singleShot(0, look)
+
+
+def test_window_stays_alive_while_reading(window, series, reads):
+    ticks, timer = [], QTimer()
+    timer.timeout.connect(lambda: ticks.append(time.monotonic()))
+    timer.start(10)
+    reads.pause = 0.4
+    assert window.workspace.open(series) and len(window.workspace.entries) == 3
+    assert len(ticks) > 40 and max(b - a for a, b in zip(ticks, ticks[1:])) < 0.3
+    assert window.workspace.open(series[:1])  # Its checksum is computed on the worker too
+
+
+@pytest.mark.parametrize("before", [1, 2], ids=["middle", "last"])
+def test_cancel_adds_nothing(window, series, reads, before):
+    w = window.workspace
+    assert w.open(series[:1])
+    window.editor.length.setText("7")
+    w.capture()
+    current, edits = w.current, w.current.edits
+    reads.pause, new = 0.5, series[1:]
+
+    def cancel():
+        progress().cancel() if len(reads) == 1 + before else QTimer.singleShot(10, cancel)
+
+    when_shown(cancel)
+    assert not w.open(new)
+    assert w.entries == [current] and w.current is current and current.edits == edits
+    assert window.job is None and progress() is None and all(ref() is None for ref in reads.pixels[1:])
+    reads.pause = 0
+    assert w.open(new) and len(w.entries) == 3
+
+
+def test_unexpected_error_is_reported(window, series, monkeypatch):
+    from microfig_studio.ui import workspace
+    load, warnings = workspace.load_image, []
+
+    def odd(path):
+        assert path != series[1], "odd"
+        return load(path)
+
+    monkeypatch.setattr(workspace, "load_image", odd)
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args[-1]))
+    assert window.workspace.open(series) and len(window.workspace.entries) == 2
+    assert len(warnings) == 1 and "sample.tif — odd" in warnings[0]
+
+
+def test_second_start_waits_for_the_batch(window, series, reads, qt):
+    reads.pause = 0.4
+    when_shown(lambda: window.arrive([str(series[2])]))
+    assert window.workspace.open(series[:2]) and len(window.workspace.entries) == 2
+    end = time.monotonic() + 5
+    while len(window.workspace.entries) < 3 and time.monotonic() < end:
+        qt.processEvents()
+    assert [e.info.path for e in window.workspace.entries] == series
+
+
+def test_no_closing_while_reading(window, series, reads, monkeypatch):
+    messages = []
+    monkeypatch.setattr(QMessageBox, "information", lambda *args: messages.append(args[-1]))
+    reads.pause = 0.4
+
+    def disturb():
+        assert not window.close() and window.isVisible()
+        assert not window.workspace.open(series)
+
+    when_shown(disturb)
+    assert window.workspace.open(series) and len(window.workspace.entries) == 3
+    assert len(messages) == 1 and "Wait" in messages[0]
+
+
+def test_switching_does_not_read_again(window, series, reads):
+    w = window.workspace
+    assert w.open(series)
+    for index in (1, 2, 0, 1, 2):
+        pick(w, index)
+        assert window.image.info.path == series[index]
+    assert reads == series
+
+
+def test_oldest_goes_first(window, series, reads, monkeypatch):
+    """Room for the first two samples, which are 8- and 16-bit."""
+    w = window.workspace
+    size = 128 * 256
+    monkeypatch.setattr(image_io, "keep_limit", lambda kept: 4 * size)
+    assert w.open(series) and reads == series
+    reads.clear()
+    pick(w, 1)
+    assert not reads  # 1 + 2 units are kept, the third image did not fit
+    pick(w, 2)
+    assert reads == [series[2]]  # Releases the first one, so 2 + 2 units fit
+    pick(w, 1)
+    assert reads == [series[2]]
+    pick(w, 0)
+    assert reads == [series[2], series[0]]
+
+
+def test_memory_is_given_back(window, series, reads, monkeypatch):
+    from microfig_studio.ui.export import ExportDialog
+    w = window.workspace
+    assert w.open(series)
+
+    def alive():
+        return [ref() is not None for ref in reads.pixels]
+
+    assert alive() == [True] * 3
+    limit = 0
+    monkeypatch.setattr(image_io, "keep_limit", lambda kept: limit)
+    pick(w, 1)
+    assert alive() == [False, True, False] and window.image.info.path == series[1]  # The one on screen stays
+    limit = 10**9
+    window.calibration.x.setText("0.25")
+    window.calibration.apply_button.click()
+    pick(w, 2)
+    pick(w, 1)
+    assert len(w.recent.images) == 2
+    limit = 0
+    from microfig_studio.ui import export
+    monkeypatch.setattr(export, "load_image", lambda path, load=export.load_image: exported.append(path) or load(path))
+    exported = []
+    dialog = ExportDialog(w)
+    dialog.scope.setCurrentIndex(0)
+    dialog.accept()
+    assert exported == [series[1]]  # Always from the original, although it is kept
+    assert list(w.recent.images) == [series[1]]
+
+
+def test_room_for_an_export(window, series, reads, monkeypatch):
+    w = window.workspace
+    assert w.open(series)
+    monkeypatch.setattr(image_io, "keep_limit", lambda kept: 10**9)
+    for free, left in ((None, 3), (1000, 3), (0, 1)):
+        monkeypatch.setattr(image_io, "free_memory", lambda: free)
+        w.recent.trim(1000)
+        assert len(w.recent.images) == left
+    assert list(w.recent.images) == [window.image.info.path]
+
+
+def test_closed_images_are_released(window, series, reads):
+    w = window.workspace
+    assert w.open(series)
+    assert w.close_entries([w.entries[1]])
+    assert [ref() is not None for ref in reads.pixels] == [True, False, True]
+    assert window.close_all()
+    assert not any(ref() for ref in reads.pixels)
+
+
+def test_changed_file_is_not_shown_from_memory(window, series, reads, monkeypatch):
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args[-1]))
+    w = window.workspace
+    assert w.open(series)
+    tif.imwrite(series[1], np.zeros((100, 100), "u1"))
+    pick(w, 1)
+    assert "changed on disk" in warnings[0] and w.current is w.entries[0] and window.image.info.path == series[0]
+
+
+def test_slow_switch_can_be_cancelled(window, series, reads):
+    w = window.workspace
+    assert w.open(series)
+    w.recent.images.clear()
+    reads.pause, texts = 0.6, []
+    when_shown(lambda: (texts.append(progress().labelText()), progress().cancel()))
+    pick(w, 1)
+    assert w.current is w.entries[0] and window.image.info.path == series[0]
+    assert w.rows.currentItem() is w.entries[0].row and window.job is None
+    pick(w, 1)
+    assert w.current is w.entries[1] and window.image.info.path == series[1]
+
+
+def test_memory_is_freed_before_refusing(window, series, reads, monkeypatch):
+    w = window.workspace
+    assert w.open(series[:2])
+    monkeypatch.setattr(image_io, "free_memory", lambda: 0 if w.recent.images else 10**9)
+    assert w.open(series[2:]) and len(w.entries) == 3
+
+
+def test_large_image_in_a_batch(window, series, monkeypatch):
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args[-1]))
+    tif.imwrite(series[1], np.zeros((1000, 1000), "u1"))
+    monkeypatch.setattr(image_io, "free_memory", lambda: 1_000_000)
+    assert window.workspace.open(series)
+    assert [e.info.path for e in window.workspace.entries] == series[::2]
+    assert len(warnings) == 1 and "Needs about 3 MB of memory, but only 1 MB is free" in warnings[0]

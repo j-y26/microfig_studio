@@ -30,6 +30,53 @@ class ImageError(ValueError):
     """An image cannot safely be read or exported."""
 
 
+class LowMemory(ImageError):
+    """The image itself may be fine."""
+
+
+def free_memory() -> int | None:
+    """Bytes that programs can still use without slowing the computer down. None if the system does not say."""
+    if sys.platform == "win32":
+        import ctypes
+
+        class Status(ctypes.Structure):
+            _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong)] + [
+                (name, ctypes.c_ulonglong) for name in ("total", "free", "total_page", "free_page",
+                                                        "total_virtual", "free_virtual", "extended")]
+
+        status = Status(length=ctypes.sizeof(Status))
+        if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            return None
+        return min(status.free, status.free_page)
+    try:
+        with open("/proc/meminfo") as lines:
+            return next(int(line.split()[1]) * 1024 for line in lines if line.startswith("MemAvailable:"))
+    except (OSError, StopIteration, ValueError):
+        return None
+
+
+def keep_limit(kept: int) -> int:
+    """Bytes of images to keep for quick switching. What is kept already counts as available."""
+    free = free_memory()
+    return 10**9 if free is None else (free + kept) // 4
+
+
+def size_text(size: float) -> str:
+    return f"{size / 1e6:.0f} MB" if size < 999.5e6 else f"{size / 1e9:.1f} GB"
+
+
+def decoded_size(info: ImageInfo) -> int:
+    return info.width * info.height * info.channels * info.bits_per_sample // 8
+
+
+def check_memory(info: ImageInfo) -> None:
+    """Reading an image and drawing its preview took up to three times its size when measured."""
+    needed, free = 3 * decoded_size(info), free_memory()
+    if free is not None and needed > free:
+        raise LowMemory(f"Needs about {size_text(needed)} of memory, but only {size_text(free)} is free. "
+                        "Close other programs and try again.")
+
+
 class _LocalXML(ElementTree.TreeBuilder):
     """Reject document types before the parser can process declared entities."""
 
@@ -288,6 +335,7 @@ def _read(path: Path, *, decode: bool) -> ImageInfo | Image:
                 return info
             if info.unsupported_reason:
                 raise ImageError(info.unsupported_reason)
+            check_memory(info)
             page = tiff.pages[0]
             pixels = _decode(page)
             image = Image(info, pixels, page.tags.valueof(34675), digest)
