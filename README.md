@@ -399,9 +399,13 @@ the file’s format and the format this app can read.
 
 ### Shared profiles
 
-**Get online…** is temporarily disabled pending a review of the Qt network runtime.
-Use **Library → Import…** to preview a local collection file and choose what to add or
-update. Check each pixel size against your own microscope before relying on it.
+**Library → Get online…** lists the collections published in this repository. Tick the ones you
+want, then choose what to add or update in the same preview as **Import…**. Nothing is saved before
+that. Check each pixel size against your own microscope before relying on it.
+
+MicroFig contacts GitHub only when you open this window, and sends nothing about you, your images or
+your library. A download must match the published list exactly. It stops after 60 seconds or 5 MB in
+total, and a failed download changes nothing. If a collection was just updated, try again in a few minutes.
 
 To publish a collection:
 

@@ -19,6 +19,23 @@ def no_modal_dialogs(monkeypatch):
     monkeypatch.setattr(Workspace, "ask_unexported", lambda *_: "discard")
 
 
+@pytest.fixture(autouse=True)
+def only_this_computer(monkeypatch):
+    """Block and report every request that would leave the computer."""
+    from PySide6.QtNetwork import QNetworkAccessManager
+    real, outside = QNetworkAccessManager.get, []
+
+    def get(manager, request, *args):
+        if request.url().host() != "127.0.0.1":
+            outside.append(request.url().toString())
+            raise AssertionError("Unexpected network request")
+        return real(manager, request, *args)
+
+    monkeypatch.setattr(QNetworkAccessManager, "get", get)
+    yield
+    assert outside == []  # Qt only prints errors raised in a slot
+
+
 @pytest.fixture
 def paths(tmp_path):
     source = tmp_path / "原始"

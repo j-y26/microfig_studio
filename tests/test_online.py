@@ -6,18 +6,19 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 from threading import Thread
-from time import monotonic
+from time import monotonic, sleep
 
 import numpy as np
 import pytest
 import tifffile
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QUrl
 from PySide6.QtNetwork import QNetworkAccessManager
 from PySide6.QtWidgets import QDialog
 from test_manager import full, record  # noqa: F401
 
 from microfig_studio import online
-from microfig_studio.online import INDEX, Source, build_index, parse_index
+from microfig_studio.calibration import Spacing
+from microfig_studio.online import INDEX, Source, build_index, describe, parse_index
 from microfig_studio.profiles import Preset, Settings, encode
 from microfig_studio.rendering import Style
 from microfig_studio.ui.export import ExportDialog
@@ -45,6 +46,12 @@ def server(tmp_path):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             server.requests.append((self.path, dict(self.headers)))
+            if self.path in server.special:
+                try:
+                    server.special[self.path](self)
+                except ConnectionError:
+                    pass  # The app stopped the download
+                return
             file = folder / self.path.lstrip("/")
             raw = file.read_bytes() if file.is_file() else b"missing"
             self.send_response(200 if file.is_file() else 404)
@@ -60,7 +67,7 @@ def server(tmp_path):
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     server.daemon_threads = True
-    server.requests, server.folder = [], folder
+    server.requests, server.folder, server.special = [], folder, {}
     server.base = f"http://127.0.0.1:{server.server_port}/"
     Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
     yield server
@@ -81,6 +88,18 @@ def wait(qt, ready):
     while not ready():
         assert monotonic() < end, "Timed out"
         qt.processEvents()
+
+
+def fetch(qt, server, *names):
+    """Download without a window. Returns the files and the messages."""
+    source, files, messages = Source(server.base), [], []
+    source.received.connect(lambda name, raw: files.append((name, raw)))
+    source.failed.connect(messages.append)
+    source.get(*names)
+    wait(qt, lambda: messages or len(files) == len(names))
+    for _ in range(20):
+        qt.processEvents()  # Nothing may follow the outcome
+    return files, messages
 
 
 def opened(qt, window, server):
@@ -126,10 +145,7 @@ def test_offline_workflow(qt, tmp_path, monkeypatch):
         browser = LibraryDialog(window, True)
         menu = {item.text(): item for item in browser.library.menu_below.actions()}
         assert browser.empty_import.isEnabled() and menu["Import…"].isEnabled()
-        assert not browser.empty_online.isEnabled()
-        assert not menu["Get online…"].isEnabled()
-        browser.empty_online.click()
-        menu["Get online…"].trigger()
+        assert browser.empty_online.isEnabled() and menu["Get online…"].isEnabled()
         assert LibraryDialog(window, False).empty_online.isHidden()
 
         path = tmp_path / "field.tif"
@@ -146,6 +162,33 @@ def test_offline_workflow(qt, tmp_path, monkeypatch):
         window.deleteLater()
         qt.processEvents()
     assert requests == []
+
+
+@pytest.mark.parametrize("entry", ["button", "menu"])
+def test_get_online_asks_only_the_fixed_address(window, qt, server, monkeypatch, entry):
+    (server.folder / INDEX).write_bytes(build_index(server.folder)[0])
+    real, asked, notes = QNetworkAccessManager.get, [], []
+
+    def get(manager, request, *args):
+        asked.append(request.url().toString())
+        request.setUrl(QUrl(server.base + INDEX))
+        return real(manager, request, *args)
+
+    def look(dialog):
+        wait(qt, lambda: "Looking" not in dialog.note.text())
+        notes.append(dialog.note.text())
+        return False
+
+    monkeypatch.setattr(QNetworkAccessManager, "get", get)
+    monkeypatch.setattr(OnlineDialog, "exec", look)
+    browser = LibraryDialog(window, True)
+    assert asked == []
+    if entry == "button":
+        browser.empty_online.click()
+    else:
+        next(a for a in browser.library.menu_below.actions() if a.text() == "Get online…").trigger()
+    assert asked == ["https://raw.githubusercontent.com/j-y26/microfig_studio/master/profiles/index.json"]
+    assert notes == ["No collections have been published yet."]
 
 
 def test_download_requires_explicit_source(window, monkeypatch):
@@ -209,6 +252,71 @@ def test_failures_explain_and_can_be_retried(window, qt, published, monkeypatch)
     assert dialog.library is None and dialog.result() != QDialog.Accepted
 
 
+def attempt(qt, window, server, *files):
+    """Download the files and return the dialog with its outcome."""
+    dialog = opened(qt, window, server)
+    tick(dialog, *files)
+    dialog.go.click()
+    wait(qt, lambda: "Downloading" not in dialog.note.text() or dialog.result() == QDialog.Accepted)
+    return dialog
+
+
+def test_spacing_only_edit_is_refused(window, qt, published):
+    write(published.folder, "north.json", checked("Low", um=0.51), checked("Mid", instrument="Beta"))
+    dialog = attempt(qt, window, published, "north.json")
+    assert "changed since the list was loaded" in dialog.note.text() and not dialog.retry.isHidden()
+    assert dialog.library is None and dialog.result() != QDialog.Accepted
+
+
+@pytest.mark.parametrize("change", [{"name": "West"}, {"microscopes": ["Alpha"]}, {"profiles": 3}])
+def test_wrong_description_is_refused(window, qt, published, change):
+    index = json.loads((published.folder / INDEX).read_bytes())
+    index["collections"][0] |= change
+    (published.folder / INDEX).write_text(json.dumps(index))
+    dialog = attempt(qt, window, published, "north.json")
+    assert "does not match the list" in dialog.note.text() and dialog.library is None
+
+
+def publish(folder, **files):
+    """List every file by itself, as separate edits could, without the checks across files."""
+    rows = []
+    for name, records in files.items():
+        write(folder, f"{name}.json", *records)
+        alone = folder / name
+        alone.mkdir()
+        (alone / f"{name}.json").write_bytes((folder / f"{name}.json").read_bytes())
+        rows += json.loads(build_index(alone)[0])["collections"]
+    (folder / INDEX).write_text(json.dumps({"version": 1, "collections": rows}))
+
+
+def test_same_profile_in_two_downloads_is_refused(window, qt, server):
+    low = checked("Low")
+    publish(server.folder, a=[low], b=[replace(low, collection="South", spacing=Spacing(9, 9))])
+    dialog = attempt(qt, window, server, "a.json", "b.json")
+    assert "b.json: " in dialog.note.text() and "also in a.json" in dialog.note.text() and dialog.library is None
+
+
+def test_shared_preset_must_be_identical(window, qt, server, tmp_path):
+    look = Preset("Look", Style(), 5)
+    first, second = (replace(checked("Low", place), preset_id=look.profile_id) for place in ("North", "South"))
+    publish(server.folder, a=[look, first], b=[look, second])
+    dialog = attempt(qt, window, server, "a.json", "b.json")
+    assert dialog.library.presets == (look,) and len(dialog.library.profiles) == 2
+    other = tmp_path / "other"
+    other.mkdir()
+    server.folder = other
+    write(other, "a.json", look, first)
+    write(other, "b.json", replace(look, length=10), second)
+    with pytest.raises(ValueError, match="b.json: Look differs from the one in a.json"):
+        build_index(other)
+
+
+def test_too_many_records_together(window, qt, published, monkeypatch):
+    monkeypatch.setattr(online, "IMPORT_RECORDS", 2, raising=False)
+    dialog = attempt(qt, window, published, "north.json", "south.json")
+    assert "Choose fewer collections" in dialog.note.text() and dialog.library is None
+
+
 def test_no_connection(window, qt, server):
     server.shutdown()
     server.server_close()
@@ -216,23 +324,142 @@ def test_no_connection(window, qt, server):
     assert "internet connection" in dialog.note.text()
 
 
+def test_slow_server_is_stopped(qt, server, monkeypatch):
+    def trickle(handler):
+        handler.send_response(200)
+        handler.send_header("Content-Length", "1000")
+        handler.end_headers()
+        for _ in range(100):
+            handler.wfile.write(b"x")
+            sleep(0.03)
+
+    server.special["/a.json"] = trickle
+    monkeypatch.setattr(online, "DEADLINE", 300)
+    files, messages = fetch(qt, server, "a.json")
+    assert files == [] and len(messages) == 1 and "too slow" in messages[0]
+
+
+def test_unannounced_size_is_bounded(qt, server, monkeypatch):
+    sent = []
+
+    def endless(handler):
+        handler.send_response(200)
+        handler.end_headers()  # The size is only known when the connection closes
+        for _ in range(200):
+            handler.wfile.write(bytes(1_000_000))
+            sent.append(1)
+
+    server.special["/a.json"] = endless
+    monkeypatch.setattr(online, "LIMIT", 20_000)
+    files, messages = fetch(qt, server, "a.json")
+    assert files == [] and len(messages) == 1 and "too large" in messages[0]
+    assert len(sent) < 100  # System buffers take some of it
+
+
+def test_total_size_is_bounded(qt, server, monkeypatch):
+    for name in ("a.json", "b.json"):
+        (server.folder / name).write_bytes(b"x" * 15_000)
+    monkeypatch.setattr(online, "LIMIT", 20_000)
+    files, messages = fetch(qt, server, "a.json", "b.json")
+    assert [name for name, _ in files] == ["a.json"] and len(messages) == 1 and "too large" in messages[0]
+
+
+def test_redirect_is_refused(qt, server):
+    def redirect(handler):
+        handler.send_response(302)
+        handler.send_header("Location", "/other/b.json")
+        handler.send_header("Content-Length", "0")
+        handler.end_headers()
+
+    server.special["/a.json"] = redirect
+    files, messages = fetch(qt, server, "a.json")
+    assert files == [] and len(messages) == 1
+    assert [path for path, _ in server.requests] == ["/a.json"]
+
+
+def test_one_request_at_a_time(qt, server):
+    active, peak = [], []
+
+    def answer(handler):
+        active.append(1)
+        peak.append(len(active))
+        sleep(0.05)
+        active.pop()
+        handler.send_response(200)
+        handler.send_header("Content-Length", "2")
+        handler.end_headers()
+        handler.wfile.write(b"{}")
+
+    names = ["c.json", "a.json", "b.json"]
+    server.special.update({f"/{name}": answer for name in names})
+    files, messages = fetch(qt, server, *names)
+    assert [name for name, _ in files] == names and messages == [] and max(peak) == 1
+
+
+def test_compression_is_not_requested(qt, server):
+    (server.folder / "a.json").write_bytes(b"{}")
+    assert fetch(qt, server, "a.json") == ([("a.json", b"{}")], [])
+    assert server.requests[0][1]["Accept-Encoding"] == "identity"
+
+
+def test_secure_connection_error_is_explained(qt, server):
+    server.base = server.base.replace("http:", "https:")  # The server answers without TLS
+    files, messages = fetch(qt, server, "a.json")
+    assert files == [] and len(messages) == 1 and "secure connection" in messages[0]
+
+
+def test_restart_after_cancel(qt, server):
+    for name in ("a.json", "b.json"):
+        (server.folder / name).write_bytes(name.encode())
+    source, files, messages = Source(server.base), [], []
+    source.received.connect(lambda name, raw: files.append((name, raw)))
+    source.failed.connect(messages.append)
+    source.get("a.json")
+    source.stop()
+    source.get("b.json")
+    wait(qt, lambda: files)
+    for _ in range(20):
+        qt.processEvents()
+    assert files == [("b.json", b"b.json")] and messages == []
+
+
 def test_closing_stops_the_download(window, qt, published):
     dialog = OnlineDialog(window, window.settings, Source(published.base))
     dialog.reject()
-    assert not dialog.source.replies
+    assert dialog.source.reply is None
     for _ in range(20):
         qt.processEvents()
     assert not dialog.collections
 
 
+ROW = {"name": "North", "file": "north.json", "microscopes": ["Alpha"], "profiles": 1, "sha256": "a" * 64}
+
+
+def test_index_needs_a_digest_and_distinct_files():
+    without = {key: value for key, value in ROW.items() if key != "sha256"}
+    many = [ROW | {"file": f"{n}.json"} for n in range(201)]
+    assert len(parse_index(json.dumps({"version": 1, "collections": many[:200]}).encode())) == 200
+    for rows in ([without], [ROW, ROW], many):
+        with pytest.raises(ValueError, match="damaged"):
+            parse_index(json.dumps({"version": 1, "collections": rows}).encode())
+
+
 @pytest.mark.parametrize("change", [
     {"file": "../secret.json"}, {"file": "https://example.org/a.json"}, {"file": INDEX}, {"file": "a.txt"},
-    {"name": " "}, {"microscopes": "Alpha"}, {"microscopes": [1]}, {"profiles": 0}, {"profiles": True}])
+    {"name": " "}, {"microscopes": "Alpha"}, {"microscopes": [1]}, {"profiles": 0}, {"profiles": True},
+    {"sha256": None}, {"sha256": "ab"}, {"sha256": "A" * 64}, {"sha256": 1}])
 def test_index_refuses_anything_unexpected(change):
-    row = {"name": "North", "file": "north.json", "microscopes": ["Alpha"], "profiles": 1}
+    row = ROW
     assert parse_index(json.dumps({"version": 1, "collections": [row]}).encode())
     with pytest.raises(ValueError, match="damaged"):
         parse_index(json.dumps({"version": 1, "collections": [row | change]}).encode())
+
+
+def test_names_that_differ_only_in_case_keep_one_order():
+    """The list and a later download come from different runs, which must agree."""
+    names = ["ZEN", "ZEn", "ZeN", "Zen", "zEN", "zEn", "zeN", "zen"]
+    library = Settings(profiles=tuple(checked("Low", instrument=name) for name in reversed(names)))
+    assert describe("a.json", b"", library).microscopes == tuple(names)
 
 
 def test_publishing_checks(tmp_path):

@@ -24,8 +24,8 @@ from ..matching import (
     CALCULATED, IMMERSIONS, close, contradictions, evidence_for, fingerprint, lens, lens_label, rescanned, split_lens,
     suggest_lens,
 )
-from ..online import INDEX, Source, parse_index
-from ..profiles import Preset, Settings, decode_import, encode_export, library_path, read_import
+from ..online import INDEX, ONLINE, Source, check, combine, parse_index
+from ..profiles import Preset, Settings, encode_export, library_path, read_import
 from ..rendering import LENGTHS, format_length
 from .editor import field, number
 from .preset_editor import PresetDialog, current_preset
@@ -866,13 +866,14 @@ class OnlineDialog(QDialog):
             if name == INDEX:
                 self.show_list(parse_index(raw))
             elif name in self.waiting:
-                self.parts[name] = decode_import(raw)
+                self.parts[name] = check(self.listed[name], raw)
                 self.waiting.discard(name)
-                if not self.waiting:
-                    self.finish_download()
         except ValueError as error:
             self.source.stop()
             self.fail(str(error) if name == INDEX else f"{name} could not be imported. {error}")
+            return
+        if name != INDEX and not self.waiting:
+            self.finish_download()
 
     def fail(self, text):
         self.waiting = set()
@@ -882,6 +883,7 @@ class OnlineDialog(QDialog):
 
     def show_list(self, collections):
         self.tree.setEnabled(True)
+        self.listed = {item.file: item for item in collections}
         with QSignalBlocker(self.tree):
             for item in collections:
                 known = item.name.casefold() in self.known
@@ -909,14 +911,14 @@ class OnlineDialog(QDialog):
             return
         self.parts, self.waiting = {}, set(files)
         self.busy("Downloading…")
-        for file in files:
-            self.source.get(file)
+        self.source.get(*files)
 
     def finish_download(self):
-        library = Settings()
-        for file in sorted(self.parts):
-            library = library.merge(self.parts[file])
-        self.library = library
+        try:
+            self.library = combine(dict(sorted(self.parts.items())))
+        except ValueError as error:
+            self.fail(str(error))
+            return
         self.accept()
 
 
@@ -1016,10 +1018,7 @@ class LibraryDialog(QDialog):
         self.empty_text.setWordWrap(True)
         blank.addWidget(self.empty_text)
         self.empty_import = action("Import…", self.import_file)
-        # Keep both entry points disconnected pending review of the Qt network runtime.
-        self.empty_online = QPushButton("Get online…", objectName="action")
-        self.empty_online.setEnabled(False)
-        self.empty_online.setToolTip("Online downloads are paused. Import a local profile file instead.")
+        self.empty_online = action("Get online…", lambda: self.import_online(Source(ONLINE)))
         for button in (self.empty_import, self.empty_online):
             blank.addWidget(button, 0, Qt.AlignCenter)
         blank.addStretch()
@@ -1086,7 +1085,7 @@ class LibraryDialog(QDialog):
 
     def fill_menu(self, menu):
         menu.addAction("Import…").triggered.connect(self.import_file)
-        menu.addAction("Get online…").setEnabled(False)
+        menu.addAction("Get online…").triggered.connect(lambda: self.import_online(Source(ONLINE)))
         menu.addSeparator()
         self.export_one = menu.addAction("Export selected…")
         self.export_one.triggered.connect(lambda: self.export_file(self.selected()))
@@ -1596,7 +1595,7 @@ class LibraryDialog(QDialog):
         self.import_library(other, Path(path).name)
 
     def import_online(self, source: Source):
-        """Exercise the download and import preview with an explicit loopback test source."""
+        """Choose published collections, then preview them like any other import."""
         dialog = OnlineDialog(self, self.window.settings, source)
         if dialog.exec():
             self.import_library(dialog.library, "MicroFig online")

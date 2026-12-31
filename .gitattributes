@@ -1,0 +1,2 @@
+# The published list holds a digest of each file, so its line endings must not change.
+profiles/*.json -text
