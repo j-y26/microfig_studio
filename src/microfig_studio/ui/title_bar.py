@@ -2,21 +2,21 @@
 
 import sys
 
-from PySide6.QtCore import QEvent, QPoint, Qt, QTimer
+from PySide6.QtCore import QEvent, QPoint, Qt
 from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import (
     QAbstractButton, QFrame, QHBoxLayout, QLabel, QMenuBar, QProxyStyle, QPushButton, QSizePolicy, QStyle, QWidget,
 )
 
-from .theme import fix, icon
+from .theme import INACTIVE_HEADER, INACTIVE_MENU, fix, icon
 
-OWN = sys.platform == "win32"  # Elsewhere the system's title bar stays above this row
+USE_CUSTOM_TITLE_BAR = sys.platform == "win32"  # Elsewhere the system's title bar stays above this row
 
-if OWN:
+if USE_CUSTOM_TITLE_BAR:
     from ctypes import byref, c_short, windll, wintypes
 
     user32 = windll.user32
-    WM_NCCALCSIZE, WM_NCHITTEST = 0x83, 0x84
+    WM_NCCALCSIZE, WM_NCHITTEST, WM_NCACTIVATE = 0x83, 0x84, 0x86
     HTCLIENT, HTCAPTION = 1, 2
     SM_CXSIZEFRAME, SM_CXPADDEDBORDER = 33, 92
 
@@ -31,10 +31,17 @@ def resize_width(handle):
 def frame_event(window, message):
     """Return a Windows frame result, or None to let Qt handle the message."""
     msg = wintypes.MSG.from_address(int(message))
-    if msg.message not in (WM_NCHITTEST, WM_NCCALCSIZE) or window.isFullScreen():
+    if msg.message not in (WM_NCHITTEST, WM_NCCALCSIZE, WM_NCACTIVATE) or window.isFullScreen():
         return None
 
     handle = wintypes.HWND(msg.hWnd)
+    if msg.message == WM_NCACTIVATE:
+        if user32.IsIconic(handle):
+            return None  # Windows handles the minimized frame normally.
+        # Let Windows change activation, but pass -1 to suppress its frame paint.
+        # A later Qt repaint would leave a light strip visible for one frame.
+        return user32.DefWindowProcW(handle, WM_NCACTIVATE, wintypes.WPARAM(msg.wParam), wintypes.LPARAM(-1))
+
     if msg.message == WM_NCCALCSIZE:
         if not msg.wParam or user32.IsZoomed(handle) or user32.IsIconic(handle):
             return None  # Qt already positions maximized windows within the work area.
@@ -120,44 +127,55 @@ class TitleBar(QFrame):
         self.content = QWidget()
         row.addWidget(self.content, 1)
         row.addStretch()  # Keeps the buttons on the right in focus mode
-        if not OWN:
+        if not USE_CUSTOM_TITLE_BAR:
             return
         # Keep the borders, shadow and resizing of Windows, and draw over its title bar.
         window.setWindowFlags(Qt.Window | Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint
                               | Qt.CustomizeWindowHint | Qt.WindowSystemMenuHint)
         for widget in (window, self, self.content):
             widget.setAttribute(Qt.WA_ContentsMarginsRespectsSafeArea, False)
-        for name, tip, action in (("minimize", "Minimize", window.showMinimized), ("maximize", "Maximize", self.toggle),
-                                  ("close", "Close", window.close)):
+        self.setStyleSheet(INACTIVE_HEADER)
+        # Render the two sets once. Switching focus should only swap icons.
+        names = ("minimize", "maximize", "restore", "close")
+        self.active_icons = {name: icon(name) for name in names}
+        self.inactive_icons = {name: icon(name, "#798492") for name in names}
+        for name, action in (("minimize", window.showMinimized), ("maximize", self.toggle), ("close", window.close)):
             item = QPushButton(objectName="window-close" if name == "close" else "window")
-            item.setIcon(icon(name))
-            item.setToolTip(tip)
-            item.setAccessibleName(tip)
             item.setFocusPolicy(Qt.NoFocus)
             fix(item, 46, 43, icon=18)
             item.clicked.connect(action)
             row.addWidget(item)
             self.buttons.append(item)
+        self.update_buttons(window)
         window.installEventFilter(self)
+
+    def update_buttons(self, window):
+        icons = self.active_icons if window.isActiveWindow() else self.inactive_icons
+        middle = "restore" if window.isMaximized() else "maximize"
+        for button, name in zip(self.buttons, ("minimize", middle, "close")):
+            button.setIcon(icons[name])
+            button.setToolTip(name.capitalize())
+            button.setAccessibleName(name.capitalize())
 
     def focus(self, on):
         """Without a title bar of its own, the window still needs its buttons in focus mode."""
         self.content.setVisible(not on)
-        self.setVisible(OWN or not on)
+        self.setVisible(USE_CUSTOM_TITLE_BAR or not on)
 
     def toggle(self):
         window = self.window()
         window.showNormal() if window.isMaximized() else window.showMaximized()
 
     def eventFilter(self, watched, event):
-        if event.type() == QEvent.WindowStateChange:
-            name = "restore" if watched.isMaximized() else "maximize"
-            self.buttons[1].setIcon(icon(name))
-            self.buttons[1].setToolTip(name.capitalize())
-            self.buttons[1].setAccessibleName(name.capitalize())
-        elif event.type() == QEvent.ActivationChange:
-            # Windows paints its inactive frame over the header. Repaint after it finishes.
-            QTimer.singleShot(0, self, self.update)
+        if event.type() in (QEvent.Show, QEvent.ActivationChange):
+            # Qt can paint menu items as inactive even in the active window.
+            # Scope the explicit color to the menu so the workspace never changes.
+            watched.menu_bar.setStyleSheet("" if watched.isActiveWindow() else INACTIVE_MENU)
+            # A style change temporarily expands QMenuBar to its parent's width.
+            # Restore the row layout before Qt paints or hit-tests another control.
+            self.content.layout().activate()
+        if event.type() in (QEvent.WindowStateChange, QEvent.ActivationChange):
+            self.update_buttons(watched)
         elif event.type() == QEvent.Show:
             # Windows offers minimize and maximize in the taskbar and by keyboard only with these styles.
             handle = wintypes.HWND(int(watched.winId()))

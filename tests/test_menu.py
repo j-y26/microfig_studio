@@ -291,6 +291,57 @@ def test_double_click_maximizes(window, qt):
 
 
 @windows_only
+def test_activation_skips_native_frame_paint(window, monkeypatch):
+    """Check the native response itself. A screenshot after the event loop misses a flash."""
+    from ctypes import addressof, wintypes
+    from unittest.mock import Mock
+    from microfig_studio.ui import title_bar
+
+    user32 = Mock()
+    user32.IsIconic.return_value = False
+    user32.DefWindowProcW.return_value = 1
+    monkeypatch.setattr(title_bar, "user32", user32)
+    msg = wintypes.MSG(hWnd=int(window.winId()), message=0x86)  # WM_NCACTIVATE
+    for active in (0, 1):
+        msg.wParam = active
+        assert title_bar.frame_event(window, addressof(msg)) == 1
+        handle, message, state, paint = user32.DefWindowProcW.call_args.args
+        assert (handle.value, message, state.value, paint.value) == (msg.hWnd, 0x86, active, -1)
+
+    user32.IsIconic.return_value = True
+    assert title_bar.frame_event(window, addressof(msg)) is None
+    assert user32.DefWindowProcW.call_count == 2
+
+
+@windows_only
+def test_inactive_header_keeps_image_contrast(window, qt, images):
+    window.open_path(images[0])
+    window.activateWindow()
+    qt.processEvents()
+    canvas = window.viewer.grab().toImage()
+    menu_rect = window.menu_bar.geometry()
+
+    def check(background, menu, filename):
+        header = window.header.grab().toImage()
+        assert header.pixelColor(header.width() // 2, 2).name() == background
+        assert window.menu_bar.palette().color(window.menu_bar.foregroundRole()).name() == menu
+        assert window.filename.palette().color(window.filename.foregroundRole()).name() == filename
+        assert window.menu_bar.geometry() == menu_rect
+        assert window.viewer.grab().toImage() == canvas
+
+    check("#191d23", "#e9eef3", "#a2aebb")
+    other = QWidget()
+    other.show()
+    other.activateWindow()
+    qt.processEvents()
+    check("#16191e", "#a2aebb", "#798492")
+    other.close()
+    window.activateWindow()
+    qt.processEvents()
+    check("#191d23", "#e9eef3", "#a2aebb")
+
+
+@windows_only
 def test_restored_frame_after_resize_and_restore(window, qt):
     """The top must reach the frame. The other edges include the inner border pixel."""
     from ctypes import byref, windll, wintypes

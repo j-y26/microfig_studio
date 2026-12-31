@@ -22,7 +22,7 @@ from .export import ExportDialog
 from .library import LibraryDialog, RecordDialog
 from .profile_card import ProfileCard
 from .theme import RailButton, fix, icon, px, set_text_size, stylesheet
-from .title_bar import OWN, FileName, MenuBar, TitleBar, frame_event
+from .title_bar import USE_CUSTOM_TITLE_BAR, FileName, MenuBar, TitleBar, frame_event
 from .viewer import DEPTHS, Viewer, data_depth, intensity_limits, preview
 from .workspace import Workspace
 
@@ -60,7 +60,7 @@ def strip(name, size, vertical=False):
 
 
 class MainWindow(QMainWindow):
-    if OWN:
+    if USE_CUSTOM_TITLE_BAR:
         # Only the Windows main window draws over its system title bar.
         def nativeEvent(self, kind, message):
             result = frame_event(self, message)

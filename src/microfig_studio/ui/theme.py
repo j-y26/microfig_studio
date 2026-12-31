@@ -89,6 +89,14 @@ QDoubleSpinBox:focus, QSpinBox:focus { border-color: #73e3cc; }
 QToolTip { color: #e9eef3; background: #22272f; border: 1px solid #30363e; }
 """
 
+# Applied locally to the Windows header. Leave the canvas and inspectors at
+# full contrast when the user switches to another image or a dialog.
+INACTIVE_HEADER = """
+QFrame#header:!active { background: #16191e; }
+QLabel#muted:!active { color: #798492; }
+"""
+INACTIVE_MENU = "QMenuBar { color: #a2aebb; }"
+
 _percent = 100  # Text size. Sizes in this package are given for 100%.
 
 
@@ -166,9 +174,9 @@ _PATHS = {
 }
 
 
-def icon(name: str) -> QIcon:
+def icon(name: str, normal: str = "#a2aebb") -> QIcon:
     result = QIcon()
-    for state, color in [(QIcon.Off, "#a2aebb"), (QIcon.On, "#73e3cc")]:
+    for state, color in [(QIcon.Off, normal), (QIcon.On, "#73e3cc")]:
         svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
                f'<path d="{_PATHS[name]}" fill="none" stroke="{color}" stroke-width="1.7" '
                'stroke-linecap="round" stroke-linejoin="round"/></svg>')
