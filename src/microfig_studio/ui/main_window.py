@@ -22,7 +22,7 @@ from .export import ExportDialog
 from .library import LibraryDialog, RecordDialog
 from .profile_card import ProfileCard
 from .theme import RailButton, fix, icon, px, set_text_size, stylesheet
-from .title_bar import FileName, MenuBar, TitleBar
+from .title_bar import OWN, FileName, MenuBar, TitleBar, frame_event
 from .viewer import DEPTHS, Viewer, data_depth, intensity_limits, preview
 from .workspace import Workspace
 
@@ -60,6 +60,14 @@ def strip(name, size, vertical=False):
 
 
 class MainWindow(QMainWindow):
+    if OWN:
+        # Only the Windows main window draws over its system title bar.
+        def nativeEvent(self, kind, message):
+            result = frame_event(self, message)
+            if result is not None:
+                return True, result
+            return super().nativeEvent(kind, message)
+
     def __init__(self, settings_path=None):
         super().__init__()
         self.image = None
@@ -183,16 +191,14 @@ class MainWindow(QMainWindow):
         for key, action in [("Ctrl+O", self.choose), ("Ctrl+Shift+O", self.choose_folder),
                             ("Ctrl+E", self.export_button.click), ("Ctrl+0", self.viewer.fit),
                             ("Ctrl+W", self.close_current), ("Ctrl+Shift+W", self.close_all),
-                            ("Ctrl+1", self.viewer.native), ("H", self.pan.click), ("B", self.edit_bar),
-                            ("Z", self.magnifier.click), ("C", self.reference_tool.click), ("I", self.toggle_info),
-                            ("Tab", self.toggle_focus), ("Ctrl++", lambda: self.viewer.zoom(1.25)),
+                            ("Ctrl+1", self.viewer.native), ("Escape", self.escape),
+                            ("Ctrl++", lambda: self.viewer.zoom(1.25)),
                             ("Ctrl+-", lambda: self.viewer.zoom(0.8))]:
-            # Editing fields need ordinary Tab navigation and letter keys.
-            if key in ("H", "Z", "C", "B", "I", "Tab"):
-                QShortcut(key, self.viewer, activated=action, context=Qt.WidgetShortcut)
-            else:
-                QShortcut(key, self, activated=action)
-        QShortcut("Escape", self, activated=self.escape)
+            QShortcut(key, self, activated=action)
+        # Only the canvas borrows letters and Tab. Fields keep typing and focus navigation.
+        for key, action in [("H", self.pan.click), ("B", self.edit_bar), ("Z", self.magnifier.click),
+                            ("C", self.reference_tool.click), ("I", self.toggle_info), ("Tab", self.toggle_focus)]:
+            QShortcut(key, self.viewer, activated=action, context=Qt.WidgetShortcut)
         self.viewer.setFocus()  # Canvas keys work from the start
 
     def make_menus(self):

@@ -125,6 +125,28 @@ def test_menus_have_letters(window):
     assert [m.title() for m in window.menus.values()] == ["&File", "&Edit", "&View", "&Help"]
 
 
+def test_menu_clicks_and_keys(window, qt):
+    """Exercise the popup itself. Triggering an action bypasses the menu entirely."""
+    bar = window.menu_bar
+    if bar.isNativeMenuBar():
+        pytest.skip("The system owns this menu bar")
+    window.activateWindow()
+    window.viewer.setFocus()
+    qt.processEvents()
+    for name, menu in window.menus.items():
+        spot = bar.actionGeometry(menu.menuAction()).center()
+        for _ in range(2):
+            QTest.mouseClick(bar, Qt.LeftButton, pos=spot)
+            qt.processEvents()
+            assert qt.activePopupWidget() is menu
+            QTest.keyClick(menu, Qt.Key_Escape)
+            assert not menu.isVisible()
+        QTest.keyClick(window.viewer, getattr(Qt, "Key_" + name[0]), Qt.AltModifier)
+        qt.processEvents()
+        assert qt.activePopupWidget() is menu
+        QTest.keyClick(menu, Qt.Key_Escape)
+
+
 def test_name_shows_unexported_changes(window, images):
     window.workspace.open(images[:1])
     assert window.filename.text() == "a.tif"
@@ -218,33 +240,75 @@ def test_close_button_asks(window, images, monkeypatch):
     assert not window.isVisible()
 
 
-@pytest.fixture
-def moves(monkeypatch):
-    from microfig_studio.ui.title_bar import TitleBar
-    calls = []
-    monkeypatch.setattr(TitleBar, "start_move", lambda self: calls.append(1))
-    return calls
+def screen_point(window, widget, point):
+    """Pack real desktop coordinates for a Windows mouse message, including negative origins."""
+    from ctypes import byref, windll, wintypes
+    local = widget.mapTo(window, point) * window.devicePixelRatio()
+    pos = wintypes.POINT(local.x(), local.y())
+    assert windll.user32.ClientToScreen(wintypes.HWND(int(window.winId())), byref(pos))
+    return (pos.y & 0xffff) << 16 | (pos.x & 0xffff)
 
 
 @windows_only
-def test_double_click_maximizes(window, qt, moves):
-    spot = window.filename.mapTo(window.header, window.filename.rect().center())
+@pytest.mark.parametrize("percent", [100, 150])
+def test_native_hit_targets(window, qt, percent):
+    from ctypes import windll, wintypes
+    handle = wintypes.HWND(int(window.winId()))
+    window.text_sizes[percent].trigger()
+    bar = window.menu_bar
+
+    def hit(widget, point=None):
+        pos = screen_point(window, widget, widget.rect().center() if point is None else point)
+        return windll.user32.SendMessageW(handle, 0x84, 0, wintypes.LPARAM(pos))  # WM_NCHITTEST
+
+    for maximized in (False, True):
+        if maximized:
+            window.showMaximized()
+        qt.processEvents()
+        for action in bar.actions():
+            assert hit(bar, bar.actionGeometry(action).center()) == 1  # HTCLIENT
+        for button in (window.open_button, window.profiles_button, window.export_button, *window.header.buttons):
+            assert hit(button) == 1
+        assert hit(window.viewer) == 1
+        assert hit(window.filename) == 2  # HTCAPTION enables native dragging
+        assert hit(window.header, QPoint(100, 0)) == (2 if maximized else 12)  # HTTOP in restored mode
+    window.toggle_focus()
+    qt.processEvents()
+    assert hit(window.header) == 2
+    assert all(hit(button) == 1 for button in window.header.buttons)
+
+
+@windows_only
+def test_double_click_maximizes(window, qt):
+    from ctypes import windll, wintypes
+    handle = wintypes.HWND(int(window.winId()))
     for expected in (True, False):
-        QTest.mouseClick(window.header, Qt.LeftButton, pos=spot)
-        QTest.mouseDClick(window.header, Qt.LeftButton, pos=spot)
+        pos = screen_point(window, window.filename, window.filename.rect().center())
+        # Send WM_NCLBUTTONDBLCLK to the caption without moving the user's pointer.
+        windll.user32.SendMessageW(handle, 0xa3, 2, wintypes.LPARAM(pos))
         qt.processEvents()
         assert window.isMaximized() == expected
-    assert not moves
 
 
 @windows_only
-def test_drag_moves(window, moves):
-    spot = window.filename.rect().center()
-    QTest.mousePress(window.filename, Qt.LeftButton, pos=spot)
-    for step in (1, 30, 40):
-        QTest.mouseMove(window.filename, spot + QPoint(step, 0))
-        assert len(moves) == (step > 1)
-    QTest.mouseRelease(window.filename, Qt.LeftButton, pos=spot)
+def test_restored_frame_after_resize_and_restore(window, qt):
+    """The top must reach the frame. The other edges include the inner border pixel."""
+    from ctypes import byref, windll, wintypes
+    from microfig_studio.ui.title_bar import resize_width
+    handle = wintypes.HWND(int(window.winId()))
+    for change in (lambda: window.resize(1120, 640), window.showNormal):
+        change()
+        qt.processEvents()
+        frame, client, origin = wintypes.RECT(), wintypes.RECT(), wintypes.POINT()
+        assert windll.user32.GetWindowRect(handle, byref(frame))
+        assert windll.user32.GetClientRect(handle, byref(client))
+        assert windll.user32.ClientToScreen(handle, byref(origin))
+        inset = resize_width(handle) - 1
+        assert origin.y == frame.top
+        assert origin.x - frame.left == frame.right - origin.x - client.right == inset
+        assert frame.bottom - origin.y - client.bottom == inset
+        window.showMaximized()
+        qt.processEvents()
 
 
 @windows_only

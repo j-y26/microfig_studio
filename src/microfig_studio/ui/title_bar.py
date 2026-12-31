@@ -2,15 +2,81 @@
 
 import sys
 
-from PySide6.QtCore import QEvent, Qt
+from PySide6.QtCore import QEvent, QPoint, Qt, QTimer
 from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import (
-    QApplication, QFrame, QHBoxLayout, QLabel, QMenuBar, QProxyStyle, QPushButton, QSizePolicy, QStyle, QWidget,
+    QAbstractButton, QFrame, QHBoxLayout, QLabel, QMenuBar, QProxyStyle, QPushButton, QSizePolicy, QStyle, QWidget,
 )
 
 from .theme import fix, icon
 
 OWN = sys.platform == "win32"  # Elsewhere the system's title bar stays above this row
+
+if OWN:
+    from ctypes import byref, c_short, windll, wintypes
+
+    user32 = windll.user32
+    WM_NCCALCSIZE, WM_NCHITTEST = 0x83, 0x84
+    HTCLIENT, HTCAPTION = 1, 2
+    SM_CXSIZEFRAME, SM_CXPADDEDBORDER = 33, 92
+
+
+def resize_width(handle):
+    """Windows reports its resize frame and extra padding separately, in physical pixels."""
+    dpi = user32.GetDpiForWindow(handle) or 96
+    return (user32.GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi)
+            + user32.GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi))
+
+
+def frame_event(window, message):
+    """Return a Windows frame result, or None to let Qt handle the message."""
+    msg = wintypes.MSG.from_address(int(message))
+    if msg.message not in (WM_NCHITTEST, WM_NCCALCSIZE) or window.isFullScreen():
+        return None
+
+    handle = wintypes.HWND(msg.hWnd)
+    if msg.message == WM_NCCALCSIZE:
+        if not msg.wParam or user32.IsZoomed(handle) or user32.IsIconic(handle):
+            return None  # Qt already positions maximized windows within the work area.
+        # The first RECT in NCCALCSIZE_PARAMS is the proposed window. Extend
+        # the client over the exposed pixel just inside Windows' visible frame.
+        # Keep the full top for the header and the full resize targets below.
+        rect = wintypes.RECT.from_address(msg.lParam)
+        inset = resize_width(handle) - 1
+        rect.left += inset
+        rect.right -= inset
+        rect.bottom -= inset
+        return 0
+
+    # Qt's expanded title bar can send a mouse press during hit testing, before
+    # the real click. Answer directly so menus and other controls get one press.
+    point = wintypes.POINT(c_short(msg.lParam).value, c_short(msg.lParam >> 16).value)
+    if not user32.IsZoomed(handle):
+        # Keep the native resize strip, including the corners above the buttons.
+        bounds = wintypes.RECT()
+        if not user32.GetWindowRect(handle, byref(bounds)):
+            return None
+        grip = resize_width(handle)
+        left = point.x < bounds.left + grip
+        right = point.x >= bounds.right - grip
+        if point.y < bounds.top + grip:
+            return 13 if left else 14 if right else 12  # HTTOPLEFT, HTTOPRIGHT, HTTOP
+        if point.y >= bounds.bottom - grip:
+            return 16 if left else 17 if right else 15  # HTBOTTOMLEFT, HTBOTTOMRIGHT, HTBOTTOM
+        if left or right:
+            return 10 if left else 11  # HTLEFT, HTRIGHT
+
+    # Screen coordinates can be negative on other monitors. Convert before
+    # scaling, using the real client origin rather than Qt's estimated frame.
+    if not user32.ScreenToClient(handle, byref(point)):
+        return None
+    scale = window.devicePixelRatio()
+    pos = QPoint(int(point.x / scale), int(point.y / scale))
+    header = getattr(window, "header", None)
+    if header and header.isVisible() and header.rect().contains(header.mapFrom(window, pos)):
+        if not isinstance(window.childAt(pos), (QMenuBar, QAbstractButton)):
+            return HTCAPTION  # Windows owns dragging, double-click, snapping and the system menu.
+    return HTCLIENT
 
 
 class NoAltTap(QProxyStyle):
@@ -46,7 +112,7 @@ class FileName(QLabel):
 class TitleBar(QFrame):
     def __init__(self, window):
         super().__init__(window, objectName="header")
-        self.buttons, self.pressed = [], None
+        self.buttons = []
         fix(self, height=44)
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
@@ -83,42 +149,23 @@ class TitleBar(QFrame):
         window = self.window()
         window.showNormal() if window.isMaximized() else window.showMaximized()
 
-    def start_move(self):
-        self.window().windowHandle().startSystemMove()
-
     def eventFilter(self, watched, event):
         if event.type() == QEvent.WindowStateChange:
             name = "restore" if watched.isMaximized() else "maximize"
             self.buttons[1].setIcon(icon(name))
             self.buttons[1].setToolTip(name.capitalize())
             self.buttons[1].setAccessibleName(name.capitalize())
+        elif event.type() == QEvent.ActivationChange:
+            # Windows paints its inactive frame over the header. Repaint after it finishes.
+            QTimer.singleShot(0, self, self.update)
         elif event.type() == QEvent.Show:
             # Windows offers minimize and maximize in the taskbar and by keyboard only with these styles.
-            from ctypes import windll
-            handle = int(watched.winId())
-            windll.user32.SetWindowLongW(handle, -16, windll.user32.GetWindowLongW(handle, -16) | 0x20000 | 0x10000)
+            handle = wintypes.HWND(int(watched.winId()))
+            user32.SetWindowLongW(handle, -16, user32.GetWindowLongW(handle, -16) | 0x20000 | 0x10000)
         elif event.type() == QEvent.Resize:
             # Qt takes the window for a few pixels wider than Windows draws it. Leave those empty.
-            from ctypes import byref, windll, wintypes
             drawn = wintypes.RECT()
-            windll.user32.GetClientRect(wintypes.HWND(int(watched.winId())), byref(drawn))
+            user32.GetClientRect(wintypes.HWND(int(watched.winId())), byref(drawn))
             extra = watched.width() - round(drawn.right / watched.devicePixelRatio())
             watched.setContentsMargins(0, 0, extra if 0 < extra < 20 else 0, 0)
         return super().eventFilter(watched, event)
-
-    def mousePressEvent(self, event):
-        if OWN and event.button() == Qt.LeftButton:
-            self.pressed = event.globalPosition()
-
-    def mouseMoveEvent(self, event):
-        # Wait for a real movement, or the drag would swallow a double-click.
-        if self.pressed and (event.globalPosition() - self.pressed).manhattanLength() >= QApplication.startDragDistance():
-            self.pressed = None
-            self.start_move()
-
-    def mouseReleaseEvent(self, event):
-        self.pressed = None
-
-    def mouseDoubleClickEvent(self, event):
-        if OWN and event.button() == Qt.LeftButton:
-            self.toggle()

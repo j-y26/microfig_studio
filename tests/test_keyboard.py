@@ -175,6 +175,37 @@ def test_escape_closes_only_an_open_list(window, three, qt):
     assert not window.editor.units.view().isVisible() and window.editor.units.hasFocus()
 
 
+def test_editing_keeps_canvas_keys_and_delete_in_the_field(window, three, qt):
+    shown(window, qt)
+    window.edit_bar()
+    field = window.editor.length
+    field.selectAll()
+    QTest.keyClicks(field, "hzbci")
+    assert field.text() == "hzbci" and field.hasFocus()
+    assert window.pan.isChecked() and window.inspector.isVisible()
+    field.selectAll()
+    press(Qt.Key_Delete, Qt.Key_Tab)
+    assert not field.text() and len(three.entries) == 3
+    assert not field.hasFocus() and not window.focus_mode
+
+
+def test_menu_navigation_does_not_cancel_reference(window, three, qt):
+    if window.menu_bar.isNativeMenuBar():
+        pytest.skip("The system owns this menu bar")
+    shown(window, qt)
+    window.viewer.setFocus()
+    press(Qt.Key_C)
+    QTest.keyClick(qt.focusWidget(), Qt.Key_F, Qt.AltModifier)
+    qt.processEvents()
+    assert qt.activePopupWidget() is window.menus["File"]
+    QTest.keyClick(window.menus["File"], Qt.Key_Right)
+    qt.processEvents()
+    assert qt.activePopupWidget() is window.menus["Edit"]
+    QTest.keyClick(window.menus["Edit"], Qt.Key_Escape)
+    qt.processEvents()
+    assert not qt.activePopupWidget() and window.reference_tool.isChecked()
+
+
 def sides(window):
     return window.workspace.isVisible(), window.inspector.isVisible()
 
